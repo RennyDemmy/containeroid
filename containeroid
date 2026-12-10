@@ -1,0 +1,2972 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PREFIX="${PREFIX:-$HOME/.local}"
+BIN_DIR="$PREFIX/bin"
+DATA_DIR="${CONTAINEROID_DATA:-$HOME/.local/share/containeroid}"
+APPS_DIR="$HOME/.local/share/applications"
+AUTOSTART_DIR="$HOME/.config/autostart"
+SYSTEMD_USER_DIR="$HOME/.config/systemd/user"
+
+echo "=========================================="
+echo "  Containeroid Single-File Installer"
+echo "  (Qt Breeze Dark GUI / dom0 / domU)"
+echo "=========================================="
+
+# --- 1. Auto-Detect Package Manager & Auto-Install Dependencies ---
+SUDO=""
+if [[ $EUID -ne 0 ]]; then
+    if command -v sudo >/dev/null 2>&1; then
+        SUDO="sudo"
+    else
+        echo "[!] Need root or sudo to auto-install missing system dependencies."
+    fi
+fi
+
+detect_pm() {
+    if command -v apt-get >/dev/null 2>&1; then echo "apt"
+    elif command -v dnf >/dev/null 2>&1; then echo "dnf"
+    elif command -v pacman >/dev/null 2>&1; then echo "pacman"
+    elif command -v zypper >/dev/null 2>&1; then echo "zypper"
+    else echo "unknown"
+    fi
+}
+
+cmd_to_pkg() {
+    local pm="$1" cmd="$2"
+    case "$pm:$cmd" in
+        apt:podman)          echo "podman" ;;
+        apt:nft)             echo "nftables" ;;
+        apt:Xephyr)          echo "xserver-xephyr" ;;
+        apt:python3)         echo "python3" ;;
+        apt:xpra)            echo "xpra" ;;
+        apt:xclip)           echo "xclip" ;;
+        apt:xdotool)         echo "xdotool" ;;
+        apt:fuse-overlayfs)  echo "fuse-overlayfs" ;;
+        apt:gpg)             echo "gnupg2" ;;
+        apt:socat)           echo "socat" ;;
+        apt:lsusb)           echo "usbutils" ;;
+        apt:lsblk)           echo "util-linux" ;;
+        apt:notify-send)     echo "libnotify-bin" ;;
+
+        dnf:podman)          echo "podman" ;;
+        dnf:nft)             echo "nftables" ;;
+        dnf:Xephyr)          echo "xorg-x11-server-Xephyr" ;;
+        dnf:python3)         echo "python3" ;;
+        dnf:xpra)            echo "xpra" ;;
+        dnf:xclip)           echo "xclip" ;;
+        dnf:xdotool)         echo "xdotool" ;;
+        dnf:fuse-overlayfs)  echo "fuse-overlayfs" ;;
+        dnf:gpg)             echo "gnupg2" ;;
+        dnf:socat)           echo "socat" ;;
+        dnf:lsusb)           echo "usbutils" ;;
+        dnf:lsblk)           echo "util-linux" ;;
+        dnf:notify-send)     echo "libnotify" ;;
+
+        pacman:podman)       echo "podman" ;;
+        pacman:nft)          echo "nftables" ;;
+        pacman:Xephyr)       echo "xorg-server-xephyr" ;;
+        pacman:python3)      echo "python" ;;
+        pacman:xpra)         echo "xpra" ;;
+        pacman:xclip)        echo "xclip" ;;
+        pacman:xdotool)      echo "xdotool" ;;
+        pacman:fuse-overlayfs) echo "fuse-overlayfs" ;;
+        pacman:gpg)          echo "gnupg" ;;
+        pacman:socat)        echo "socat" ;;
+        pacman:lsusb)        echo "usbutils" ;;
+        pacman:lsblk)        echo "util-linux" ;;
+        pacman:notify-send)  echo "libnotify" ;;
+
+        zypper:podman)       echo "podman" ;;
+        zypper:nft)          echo "nftables" ;;
+        zypper:Xephyr)       echo "xorg-x11-server-extra" ;;
+        zypper:python3)      echo "python3" ;;
+        zypper:xpra)         echo "xpra" ;;
+        zypper:xclip)        echo "xclip" ;;
+        zypper:xdotool)      echo "xdotool" ;;
+        zypper:fuse-overlayfs) echo "fuse-overlayfs" ;;
+        zypper:gpg)          echo "gpg2" ;;
+        zypper:socat)        echo "socat" ;;
+        zypper:lsusb)        echo "usbutils" ;;
+        zypper:lsblk)        echo "util-linux" ;;
+        zypper:notify-send)  echo "libnotify-tools" ;;
+    esac
+}
+
+tray_pkgs_for_pm() {
+    case "$1" in
+        apt)    echo "python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1" ;;
+        dnf)    echo "python3-gobject gtk3 libayatana-appindicator-gtk3" ;;
+        pacman) echo "python-gobject gtk3 libayatana-appindicator" ;;
+        zypper) echo "python3-gobject typelib-1_0-Gtk-3_0 typelib-1_0-AyatanaAppIndicator3-0_1" ;;
+    esac
+}
+
+qt_pkgs_for_pm() {
+    case "$1" in
+        apt)    echo "python3-pyqt6 python3-pyqt5" ;;
+        dnf)    echo "python3-pyqt6 python3-qt5" ;;
+        pacman) echo "python-pyqt6" ;;
+        zypper) echo "python3-qt6 python3-qt5" ;;
+    esac
+}
+
+install_pkgs() {
+    local pm="$1"
+    shift
+    local pkgs=("$@")
+    (( ${#pkgs[@]} == 0 )) && return 0
+
+    case "$pm" in
+        apt)
+            $SUDO apt-get update -qq
+            $SUDO env DEBIAN_FRONTEND=noninteractive DEBCONF_NOWARNINGS=yes \
+                apt-get install -y --no-install-recommends "${pkgs[@]}"
+            ;;
+        dnf)
+            $SUDO dnf install -y "${pkgs[@]}"
+            ;;
+        pacman)
+            $SUDO pacman -Sy --noconfirm --needed "${pkgs[@]}"
+            ;;
+        zypper)
+            $SUDO zypper --non-interactive install "${pkgs[@]}"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+has_qt_python() {
+    python3 -c "
+for m in ('PyQt6', 'PySide6', 'PyQt5'):
+    try:
+        __import__(m + '.QtWidgets')
+        raise SystemExit(0)
+    except ImportError:
+        pass
+raise SystemExit(1)
+" 2>/dev/null
+}
+
+REQUIRED_CMDS=(podman nft Xephyr python3)
+OPTIONAL_CMDS=(xpra xclip xdotool fuse-overlayfs gpg socat lsusb lsblk notify-send)
+
+PM=$(detect_pm)
+req_pkgs=()
+opt_pkgs=()
+
+for cmd in "${REQUIRED_CMDS[@]}"; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        pkg=$(cmd_to_pkg "$PM" "$cmd")
+        [[ -n "$pkg" ]] && req_pkgs+=("$pkg")
+    fi
+done
+
+for cmd in "${OPTIONAL_CMDS[@]}"; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        pkg=$(cmd_to_pkg "$PM" "$cmd")
+        [[ -n "$pkg" ]] && opt_pkgs+=("$pkg")
+    fi
+done
+
+if (( ${#req_pkgs[@]} > 0 )); then
+    echo "[*] Installing required packages ($PM): ${req_pkgs[*]}"
+    if [[ "$PM" == "unknown" ]]; then
+        echo "[!] Unknown package manager. Please manually install: ${REQUIRED_CMDS[*]}"
+        exit 1
+    fi
+    install_pkgs "$PM" "${req_pkgs[@]}"
+fi
+
+if ! has_qt_python && [[ "$PM" != "unknown" ]]; then
+    echo "[*] Installing Python Qt bindings ($PM)..."
+    read -ra qpkgs <<< "$(qt_pkgs_for_pm "$PM")"
+    installed_qt=false
+    for qp in "${qpkgs[@]}"; do
+        if install_pkgs "$PM" "$qp" >/dev/null 2>&1; then
+            installed_qt=true
+            break
+        fi
+    done
+    if [[ "$installed_qt" == "false" ]] || ! has_qt_python; then
+        echo "[!] Failed to install PyQt6/PyQt5 automatically. Please install python3-pyqt6 or python3-pyqt5."
+        exit 1
+    fi
+fi
+
+if [[ "$PM" != "unknown" ]]; then
+    if ! python3 -c "import gi; gi.require_version('Gtk','3.0'); gi.require_version('AyatanaAppIndicator3','0.1')" 2>/dev/null; then
+        read -ra tpkgs <<< "$(tray_pkgs_for_pm "$PM")"
+        opt_pkgs+=("${tpkgs[@]}")
+    fi
+fi
+
+if (( ${#opt_pkgs[@]} > 0 )) && [[ "$PM" != "unknown" ]]; then
+    echo "[*] Installing optional & tray packages ($PM): ${opt_pkgs[*]}"
+    if ! install_pkgs "$PM" "${opt_pkgs[@]}"; then
+        for p in "${opt_pkgs[@]}"; do
+            install_pkgs "$PM" "$p" >/dev/null 2>&1 || true
+        done
+    fi
+fi
+
+for cmd in "${REQUIRED_CMDS[@]}"; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        echo "[!] Required command '$cmd' is still missing after install."
+        exit 1
+    fi
+done
+
+mkdir -p "$BIN_DIR" "$APPS_DIR" "$AUTOSTART_DIR" "$SYSTEMD_USER_DIR" \
+    "$DATA_DIR"/{containers,templates,backups,runtime}
+
+# --- 2. Install Core CLI: containeroid ---
+cat > "$BIN_DIR/containeroid" <<'EOF_CONTAINEROID'
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PATH="$HOME/.local/bin:$PATH"
+
+DATA_DIR="${CONTAINEROID_DATA:-$HOME/.local/share/containeroid}"
+CONTAINERS_DIR="$DATA_DIR/containers"
+TEMPLATES_DIR="$DATA_DIR/templates"
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}/containeroid"
+BACKUPS_DIR="$DATA_DIR/backups"
+APPS_DIR="$HOME/.local/share/applications"
+
+mkdir -p "$CONTAINERS_DIR" "$TEMPLATES_DIR" "$RUNTIME_DIR" "$BACKUPS_DIR" "$APPS_DIR"
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+log() { echo "[dom0/containeroid] $*" >&2; }
+
+color_to_hex() {
+    case "${1:-blue}" in
+        red)    echo "#e01b24" ;;
+        orange) echo "#ff7800" ;;
+        yellow) echo "#f5c211" ;;
+        green)  echo "#2ec27e" ;;
+        blue)   echo "#1c71d8" ;;
+        purple) echo "#9141ac" ;;
+        gray)   echo "#77767b" ;;
+        black)  echo "#241f31" ;;
+        *)      echo "#1c71d8" ;;
+    esac
+}
+
+require_container() {
+    local name="$1"
+    [[ -d "$CONTAINERS_DIR/$name" && -f "$CONTAINERS_DIR/$name/container.conf" ]] \
+        || die "domU '$name' does not exist."
+}
+
+load_conf() {
+    local name="$1"
+    require_container "$name"
+    # shellcheck disable=SC1090
+    source "$CONTAINERS_DIR/$name/container.conf"
+    DEV_AUDIO="${DEV_AUDIO:-true}"
+    GUI_MODE="${GUI_MODE:-xephyr-separate}"
+}
+
+save_conf_key() {
+    local name="$1" key="$2" val="$3"
+    local conf="$CONTAINERS_DIR/$name/container.conf"
+    require_container "$name"
+    if grep -qE "^${key}=" "$conf"; then
+        sed -i "s|^${key}=.*|${key}=\"${val}\"|" "$conf"
+    else
+        echo "${key}=\"${val}\"" >> "$conf"
+    fi
+}
+
+is_running() {
+    local name="$1"
+    if podman container exists "coid-$name" 2>/dev/null && \
+       [[ "$(podman inspect -f '{{.State.Running}}' "coid-$name" 2>/dev/null || echo false)" == "true" ]]; then
+        return 0
+    fi
+    podman ps --filter "name=^coid-${name}-w" --format "{{.Names}}" 2>/dev/null | grep -q .
+}
+
+is_tpl_running() {
+    local tpl="$1"
+    podman container exists "coid-tpl-$tpl" 2>/dev/null && \
+        [[ "$(podman inspect -f '{{.State.Running}}' "coid-tpl-$tpl" 2>/dev/null || echo false)" == "true" ]]
+}
+
+# --- PERSISTENT TEMPLATE MANAGEMENT ---
+install_template_defaults() {
+    local cid="$1"
+    podman exec -i "$cid" sh <<'EOF_TPL_SETUP'
+if command -v apt-get >/dev/null; then
+    export DEBIAN_FRONTEND=noninteractive
+    export DEBCONF_NOWARNINGS=yes
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends apt-utils >/dev/null 2>&1 || true
+    apt-get install -y -qq --no-install-recommends \
+        xpra xvfb xauth xclip xterm openbox wmctrl x11-utils x11-xserver-utils \
+        dbus-x11 sudo ca-certificates procps \
+        synaptic fonts-dejavu-core \
+        libpulse0 pulseaudio-utils libasound2-plugins \
+        ffmpeg libavcodec-extra \
+        gstreamer1.0-libav gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+        gstreamer1.0-plugins-bad gstreamer1.0-pulseaudio \
+        libgl1-mesa-dri mesa-va-drivers mesa-vulkan-drivers libva2 || true
+    apt-get install -y -qq --no-install-recommends firefox-esr || \
+        apt-get install -y -qq --no-install-recommends firefox || true
+    apt-get install -y -qq --no-install-recommends chromium || true
+    if command -v firefox-esr >/dev/null 2>&1 && ! command -v firefox >/dev/null 2>&1; then
+        ln -sf "$(command -v firefox-esr)" /usr/bin/firefox
+    fi
+    apt-get clean
+elif command -v dnf >/dev/null; then
+    dnf install -y xpra xorg-x11-server-Xvfb xauth xclip xterm openbox wmctrl \
+        xwininfo xrandr dbus-x11 sudo ca-certificates procps-ng firefox chromium \
+        dejavu-sans-fonts pulseaudio-libs pulseaudio-utils alsa-plugins-pulseaudio \
+        pipewire-libs mesa-dri-drivers mesa-libGL gstreamer1-plugins-good \
+        gstreamer1-plugins-bad-free || true
+    dnf clean all
+elif command -v pacman >/dev/null; then
+    pacman -Sy --noconfirm xpra xorg-server-xvfb xorg-xauth xclip xterm openbox wmctrl \
+        xorg-xwininfo xorg-xrandr dbus sudo ca-certificates procps-ng firefox chromium \
+        ttf-dejavu libpulse alsa-plugins pipewire ffmpeg mesa gst-libav gst-plugins-good || true
+fi
+
+# Ensure machine-id exists for D-Bus, Firefox, and Chromium
+if [ ! -s /etc/machine-id ]; then
+    dbus-uuidgen --ensure=/etc/machine-id 2>/dev/null || true
+fi
+
+# Chromium flags inside unprivileged containers (prevents sandbox/YouTube renderer crashes)
+mkdir -p /etc/chromium.d
+cat > /etc/chromium.d/99-containeroid <<'CHROMEOF'
+export CHROMIUM_FLAGS="${CHROMIUM_FLAGS:-} --no-sandbox --disable-gpu-sandbox --autoplay-policy=no-user-gesture-required"
+CHROMEOF
+
+# Route ALSA audio clients through PulseAudio/PipeWire-Pulse by default
+cat > /etc/asound.conf <<'ASOUNDEOF'
+pcm.!default {
+    type pulse
+    fallback "sysdefault"
+}
+ctl.!default {
+    type pulse
+    fallback "sysdefault"
+}
+ASOUNDEOF
+
+# Reliable Openbox + live RandR auto-resize session runner
+cat > /usr/bin/coid-openbox-session <<'OBSESSION'
+#!/bin/sh
+mkdir -p "$HOME/.config/openbox"
+if [ -f /etc/xdg/openbox/rc.xml ]; then
+    sed -e 's|<name>Clearlooks</name>|<name>Onyx</name>|g' \
+        -e 's|</applications>|<application type="normal"><maximized>yes</maximized></application></applications>|' \
+        /etc/xdg/openbox/rc.xml > "$HOME/.config/openbox/rc.xml"
+fi
+cat > "$HOME/.config/openbox/menu.xml" <<'MENUEOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_menu xmlns="http://openbox.org/3.4/menu">
+  <menu id="root-menu" label="Containeroid">
+    <item label="Terminal (xterm)"><action name="Execute"><command>xterm</command></action></item>
+    <item label="Firefox"><action name="Execute"><command>firefox</command></action></item>
+    <item label="Chromium"><action name="Execute"><command>chromium</command></action></item>
+    <item label="Synaptic"><action name="Execute"><command>synaptic</command></action></item>
+    <separator/>
+    <item label="Reconfigure Openbox"><action name="Reconfigure"/></item>
+  </menu>
+</openbox_menu>
+MENUEOF
+
+xsetroot -solid "#1b1e20" >/dev/null 2>&1 || true
+openbox --sm-disable >/tmp/openbox.log 2>&1 &
+OB_PID=$!
+
+i=0
+while [ "$i" -lt 30 ]; do
+    xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1 && break
+    sleep 0.1
+    i=$((i + 1))
+done
+
+last_geom=""
+while kill -0 "$OB_PID" 2>/dev/null && xwininfo -root >/dev/null 2>&1; do
+    geom=$(xwininfo -root 2>/dev/null | awk '/Width:|Height:/ {print $2}' | tr '\n' 'x')
+    if [ -n "$geom" ] && [ "$geom" != "$last_geom" ]; then
+        if [ -n "$last_geom" ]; then
+            openbox --reconfigure >/dev/null 2>&1 || true
+            sleep 0.12
+            for wid in $(wmctrl -l 2>/dev/null | awk '{print $1}'); do
+                wmctrl -i -r "$wid" -b remove,maximized_vert,maximized_horz >/dev/null 2>&1 || true
+                wmctrl -i -r "$wid" -b add,maximized_vert,maximized_horz >/dev/null 2>&1 || true
+            done
+        fi
+        last_geom="$geom"
+    fi
+    sleep 0.25
+done
+OBSESSION
+chmod 0755 /usr/bin/coid-openbox-session
+
+mkdir -p /home /usr/local /run/xpra
+EOF_TPL_SETUP
+}
+
+ensure_template_container() {
+    local tpl_name="$1"
+    local tag="localhost/containeroid-tpl-${tpl_name}:latest"
+    local cname="coid-tpl-${tpl_name}"
+    local rt_dir="$TEMPLATES_DIR/${tpl_name}/runtime"
+    mkdir -p "$rt_dir" "$TEMPLATES_DIR/${tpl_name}"
+
+    if ! podman container exists "$cname" 2>/dev/null; then
+        podman image exists "$tag" || die "Template '$tpl_name' not found."
+        podman create \
+            --name "$cname" \
+            --hostname "tpl-${tpl_name}" \
+            --shm-size=2g \
+            --pids-limit=4096 \
+            --network=pasta \
+            --dns=1.1.1.1 \
+            -v "${rt_dir}:/run/containeroid" \
+            -v "/tmp/.X11-unix:/tmp/.X11-unix" \
+            -e "CONTAINEROID_ROLE=template" \
+            -e "CONTAINEROID_HOST=dom0" \
+            "$tag" sleep infinity >/dev/null
+    fi
+}
+
+mark_template_dirty() {
+    local tpl_name="$1"
+    mkdir -p "$TEMPLATES_DIR/${tpl_name}"
+    touch "$TEMPLATES_DIR/${tpl_name}/.dirty"
+}
+
+sync_template_image() {
+    local tpl_name="$1" force="${2:-false}"
+    local tag="localhost/containeroid-tpl-${tpl_name}:latest"
+    local cname="coid-tpl-${tpl_name}"
+    local dirty_file="$TEMPLATES_DIR/${tpl_name}/.dirty"
+
+    podman container exists "$cname" 2>/dev/null || return 0
+    if [[ "$force" == "true" || -f "$dirty_file" ]]; then
+        log "Syncing persistent template '$tpl_name' changes to domU base image..."
+        podman commit "$cname" "$tag" >/dev/null
+        rm -f "$dirty_file"
+    fi
+}
+
+start_openbox_in_container() {
+    local cid="$1" disp="$2" target_home="${3:-/home/$USER}"
+    if podman exec "$cid" test -x /usr/bin/coid-openbox-session 2>/dev/null; then
+        podman exec -d -e "DISPLAY=$disp" -e "HOME=$target_home" "$cid" /usr/bin/coid-openbox-session
+    else
+        # Fallback if template hasn't been updated yet
+        podman exec -d -e "DISPLAY=$disp" -e "HOME=$target_home" "$cid" sh -c '
+            mkdir -p "$HOME/.config/openbox"
+            [ -f /etc/xdg/openbox/rc.xml ] && sed "s|</applications>|<application type=\"normal\"><maximized>yes</maximized></application></applications>|" /etc/xdg/openbox/rc.xml > "$HOME/.config/openbox/rc.xml"
+            openbox --sm-disable >/tmp/openbox.log 2>&1 &
+            while xwininfo -root >/dev/null 2>&1; do sleep 0.5; done
+        '
+    fi
+    for _ in $(seq 1 25); do
+        podman exec -e "DISPLAY=$disp" "$cid" xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1 && break
+        sleep 0.1
+    done
+}
+
+ensure_tpl_gui_running() {
+    local tpl_name="$1"
+    local cname="coid-tpl-${tpl_name}"
+    local rt_dir="$TEMPLATES_DIR/${tpl_name}/runtime"
+    mkdir -p "$rt_dir"
+
+    if command -v Xephyr >/dev/null 2>&1; then
+        local xephyr_pid="" cur_disp=""
+        [[ -f "$rt_dir/xephyr.pid" ]] && xephyr_pid=$(cat "$rt_dir/xephyr.pid" 2>/dev/null || true)
+        [[ -f "$rt_dir/x11_display" ]] && cur_disp=$(cat "$rt_dir/x11_display" 2>/dev/null || true)
+
+        if [[ -n "$xephyr_pid" ]] && kill -0 "$xephyr_pid" 2>/dev/null \
+           && [[ -n "$cur_disp" && -S "/tmp/.X11-unix/X${cur_disp#:}" ]]; then
+            return 0
+        fi
+
+        rm -f "$rt_dir/xephyr.pid" "$rt_dir/x11_display"
+        local disp_num=$((100 + (RANDOM % 800)))
+        while [[ -S "/tmp/.X11-unix/X${disp_num}" ]]; do
+            disp_num=$((100 + (RANDOM % 800)))
+        done
+
+        nohup Xephyr ":${disp_num}" -ac -resizeable -no-host-grab \
+            -title "[TEMPLATE:$tpl_name]" -screen 1280x800 \
+            >"$rt_dir/xephyr.log" 2>&1 &
+        echo $! > "$rt_dir/xephyr.pid"
+
+        for _ in $(seq 1 25); do
+            [[ -S "/tmp/.X11-unix/X${disp_num}" ]] && break
+            sleep 0.1
+        done
+        echo ":$disp_num" > "$rt_dir/x11_display"
+        start_openbox_in_container "$cname" ":$disp_num" "/root"
+    fi
+}
+
+cmd_template_create() {
+    local tpl_name="$1" base_image="${2:-docker.io/library/debian:bookworm}"
+    local tag="localhost/containeroid-tpl-${tpl_name}:latest"
+    log "Building persistent template '$tpl_name' from '$base_image'..."
+
+    local tmp_cid
+    tmp_cid=$(podman create "$base_image" sleep infinity)
+    podman start "$tmp_cid" >/dev/null
+    install_template_defaults "$tmp_cid"
+    podman stop "$tmp_cid" >/dev/null
+    podman commit "$tmp_cid" "$tag" >/dev/null
+    podman rm -f "$tmp_cid" >/dev/null
+
+    podman rm -f "coid-tpl-${tpl_name}" >/dev/null 2>&1 || true
+    ensure_template_container "$tpl_name"
+    rm -f "$TEMPLATES_DIR/${tpl_name}/.dirty"
+    log "Persistent template '$tpl_name' ready ($tag + coid-tpl-${tpl_name})."
+}
+
+cmd_template_start() {
+    local tpl_name="$1"
+    ensure_template_container "$tpl_name"
+    local cname="coid-tpl-${tpl_name}"
+    if ! is_tpl_running "$tpl_name"; then
+        mkdir -p "$TEMPLATES_DIR/${tpl_name}/runtime"
+        podman start "$cname" >/dev/null
+    fi
+    mark_template_dirty "$tpl_name"
+    ensure_tpl_gui_running "$tpl_name"
+    log "Persistent template '$tpl_name' started."
+}
+
+cmd_template_stop() {
+    local tpl_name="$1"
+    local cname="coid-tpl-${tpl_name}"
+    local rt_dir="$TEMPLATES_DIR/${tpl_name}/runtime"
+
+    for pidfile in "$rt_dir/xpra-attach.pid" "$rt_dir/xephyr.pid"; do
+        if [[ -f "$pidfile" ]]; then
+            kill "$(cat "$pidfile")" 2>/dev/null || true
+            rm -f "$pidfile"
+        fi
+    done
+
+    if is_tpl_running "$tpl_name"; then
+        podman stop "$cname" >/dev/null
+    fi
+    rm -f "$rt_dir/xpra.sock" "$rt_dir/x11_display"
+    sync_template_image "$tpl_name" "true"
+    log "Stopped & synced persistent template '$tpl_name'."
+}
+
+cmd_template_run() {
+    local tpl_name="$1"
+    shift
+    [[ $# -gt 0 ]] || die "Usage: containeroid template-run <tpl> <command...>"
+    cmd_template_start "$tpl_name"
+    local rt_dir="$TEMPLATES_DIR/${tpl_name}/runtime"
+    local disp=":100"
+    [[ -f "$rt_dir/x11_display" ]] && disp=$(cat "$rt_dir/x11_display")
+    mark_template_dirty "$tpl_name"
+    podman exec -d -e "DISPLAY=$disp" -e "HOME=/root" "coid-tpl-${tpl_name}" "$@"
+}
+
+cmd_template_update() {
+    local tpl_name="$1"
+    ensure_template_container "$tpl_name"
+    local cname="coid-tpl-${tpl_name}"
+    local was_running=false
+    is_tpl_running "$tpl_name" && was_running=true
+    if [[ "$was_running" == "false" ]]; then
+        podman start "$cname" >/dev/null
+    fi
+
+    log "Updating persistent template '$tpl_name'..."
+    install_template_defaults "$cname"
+    podman exec "$cname" sh -c '
+        if command -v apt-get >/dev/null; then
+            export DEBIAN_FRONTEND=noninteractive
+            export DEBCONF_NOWARNINGS=yes
+            apt-get update -qq && apt-get upgrade -y -qq && apt-get clean
+        elif command -v dnf >/dev/null; then
+            dnf upgrade -y && dnf clean all
+        elif command -v pacman >/dev/null; then
+            pacman -Syu --noconfirm
+        fi
+    '
+    mark_template_dirty "$tpl_name"
+    if [[ "$was_running" == "false" ]]; then
+        podman stop "$cname" >/dev/null
+    fi
+    sync_template_image "$tpl_name" "true"
+    log "Template '$tpl_name' updated & synced. Restart dependent domUs to apply."
+}
+
+cmd_template_shell() {
+    local tpl_name="$1"
+    ensure_template_container "$tpl_name"
+    local cname="coid-tpl-${tpl_name}"
+    local was_running=false
+    is_tpl_running "$tpl_name" && was_running=true
+    if [[ "$was_running" == "false" ]]; then
+        podman start "$cname" >/dev/null
+    fi
+    mark_template_dirty "$tpl_name"
+
+    cleanup_shell() {
+        sync_template_image "$tpl_name" "true" >/dev/null 2>&1 || true
+    }
+    trap cleanup_shell EXIT INT TERM HUP
+
+    log "Entering persistent template '$tpl_name' shell (any installed packages stay permanently)."
+    podman exec -it -e "HOME=/root" "$cname" /bin/bash || podman exec -it -e "HOME=/root" "$cname" /bin/sh || true
+    sync_template_image "$tpl_name" "true"
+}
+
+cmd_template_synaptic() {
+    local tpl_name="$1"
+    cmd_template_start "$tpl_name"
+    local cname="coid-tpl-${tpl_name}"
+    local rt_dir="$TEMPLATES_DIR/${tpl_name}/runtime"
+    local disp=":100"
+    [[ -f "$rt_dir/x11_display" ]] && disp=$(cat "$rt_dir/x11_display")
+    mark_template_dirty "$tpl_name"
+
+    cleanup_syn() {
+        sync_template_image "$tpl_name" "true" >/dev/null 2>&1 || true
+    }
+    trap cleanup_syn EXIT INT TERM HUP
+
+    log "Launching Synaptic in persistent template '$tpl_name'..."
+    podman exec -e "DISPLAY=$disp" -e "HOME=/root" "$cname" synaptic || true
+    sync_template_image "$tpl_name" "true"
+}
+
+cmd_template_remove() {
+    local tpl_name="$1"
+    if is_tpl_running "$tpl_name"; then
+        cmd_template_stop "$tpl_name"
+    fi
+    podman rm -f "coid-tpl-${tpl_name}" >/dev/null 2>&1 || true
+    podman rmi -f "localhost/containeroid-tpl-${tpl_name}:latest" >/dev/null 2>&1 || true
+    rm -rf "${TEMPLATES_DIR:?}/${tpl_name}"
+    log "Removed template '$tpl_name'."
+}
+
+cmd_template_list() {
+    {
+        podman images --format '{{.Repository}}' | grep '^localhost/containeroid-tpl-' | sed 's|^localhost/containeroid-tpl-||' || true
+        podman ps -a --format '{{.Names}}' | grep '^coid-tpl-' | sed 's|^coid-tpl-||' || true
+    } | awk 'NF && !seen[$0]++'
+}
+
+# --- CONTAINER LIFECYCLE (domU) ---
+cmd_create() {
+    local name="$1"
+    local tpl="${2:-debian}"
+    local color="${3:-blue}"
+    local netvm="${4:-nat}"
+    local host_sys="${5:-false}"
+    local clip_mode="${6:-mediated}"
+    local gui_mode="${7:-xephyr-separate}"
+
+    [[ "$name" =~ ^[a-zA-Z0-9_-]+$ ]] || die "Invalid domU name '$name'."
+    [[ ! -d "$CONTAINERS_DIR/$name" ]] || die "domU '$name' already exists."
+    podman image exists "localhost/containeroid-tpl-${tpl}:latest" \
+        || die "Template '$tpl' does not exist. Create it with: containeroid template-create $tpl"
+
+    local cdir="$CONTAINERS_DIR/$name"
+    mkdir -p "$cdir/private/home/$USER/ContaineroidIncoming" "$cdir/private/usr_local"
+
+    cat > "$cdir/container.conf" <<EOF
+NAME="$name"
+TEMPLATE="$tpl"
+COLOR="$color"
+NETVM="$netvm"
+HOST_SYSTEM="$host_sys"
+CLIPBOARD_MODE="$clip_mode"
+DVM_TEMPLATE="false"
+MEMORY_MB="2048"
+CPUS="2"
+AUTOSTART="false"
+DEV_GPU="false"
+DEV_AUDIO="true"
+DEV_CAMERA="false"
+DEV_USB=""
+DEV_BLOCK=""
+SPLIT_GPG_VAULT=""
+CTAP_PROXY="false"
+GUI_MODE="$gui_mode"
+EOF
+
+    cat > "$cdir/firewall.rules" <<'EOF'
+# One rule per line: ALLOW|DENY <cidr_or_ip> <tcp|udp|any> <port_or_any>
+# Example: ALLOW 1.1.1.1 udp 53
+EOF
+
+    touch "$cdir/features.conf" "$cdir/apps.whitelist"
+    log "Created domU '$name' (template=$tpl, color=$color, net=$netvm, dom0_access=$host_sys, clipboard=$clip_mode, gui=$gui_mode)."
+}
+
+cmd_remove() {
+    local name="$1"
+    require_container "$name"
+    if is_running "$name"; then
+        cmd_stop "$name"
+    fi
+    systemctl --user disable "containeroid@${name}.service" >/dev/null 2>&1 || true
+    rm -rf "$CONTAINERS_DIR/$name" "$RUNTIME_DIR/$name"
+    rm -f "$APPS_DIR"/containeroid-"$name"-*.desktop
+    log "Removed domU '$name'."
+}
+
+build_podman_args() {
+    local name="$1" home_mount="$2" usr_local_mount="$3" rt_dir="$4" cid_name="${5:-coid-$1}"
+    load_conf "$name"
+
+    ARGS=(
+        "--name" "$cid_name"
+        "--hostname" "$name"
+        "--rm"
+        "--shm-size=2g"
+        "--pids-limit=4096"
+        "--memory=${MEMORY_MB}m"
+        "--cpus=${CPUS}"
+        "--userns=keep-id"
+        "--group-add=keep-groups"
+        "-v" "${home_mount}:/home"
+        "-v" "${usr_local_mount}:/usr/local"
+        "-v" "${rt_dir}:/run/containeroid"
+        "-e" "HOME=/home/$USER"
+        "-e" "CONTAINEROID_ROLE=domU"
+        "-e" "CONTAINEROID_HOST=dom0"
+        "-e" "CONTAINEROID_DOMU=$name"
+        "-e" "CONTAINEROID_NAME=$name"
+        "-e" "CONTAINEROID_COLOR=$COLOR"
+        "-e" "MOZ_DISABLE_CONTENT_SANDBOX=1"
+        "-e" "MOZ_DISABLE_GMP_SANDBOX=1"
+        "-e" "MOZ_DISABLE_RDD_SANDBOX=1"
+        "-e" "MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1"
+        "-e" "MOZ_DBUS_REMOTE=1"
+    )
+
+    local gui_scale="1"
+    if [[ -f "$CONTAINERS_DIR/$name/features.conf" ]]; then
+        gui_scale=$(grep '^gui-scaling=' "$CONTAINERS_DIR/$name/features.conf" | cut -d= -f2 || echo "1")
+    fi
+    ARGS+=("-e" "GDK_SCALE=${gui_scale:-1}" "-e" "QT_SCALE_FACTOR=${gui_scale:-1}")
+
+    if [[ "$HOST_SYSTEM" == "true" ]]; then
+        ARGS+=(
+            "--ipc=host"
+            "--security-opt=label=disable"
+            "-v" "/:/mnt/dom0:rslave"
+            "-v" "/:/mnt/host:rslave"
+            "-v" "/run/udev:/run/udev:ro"
+        )
+    else
+        ARGS+=(
+            "--cap-drop=ALL"
+            "--security-opt=no-new-privileges:true"
+        )
+    fi
+
+    case "$NETVM" in
+        none)
+            ARGS+=("--network=none")
+            ;;
+        nat)
+            ARGS+=("--network=pasta" "--dns=1.1.1.1")
+            ;;
+        host|dom0)
+            ARGS+=("--network=host")
+            ;;
+        *)
+            if ! is_running "$NETVM"; then
+                log "Starting NetVM domU '$NETVM'..."
+                cmd_start "$NETVM"
+            fi
+            ARGS+=("--network=container:coid-${NETVM}")
+            ;;
+    esac
+
+    if [[ "${DEV_GPU:-false}" == "true" && -d /dev/dri ]]; then
+        ARGS+=("--device=/dev/dri")
+        [[ -e /dev/kfd ]] && ARGS+=("--device=/dev/kfd")
+    fi
+
+    if [[ "${DEV_AUDIO:-true}" == "true" ]]; then
+        local host_rt="${XDG_RUNTIME_DIR:-/run/user/$UID}"
+        if [[ -S "${host_rt}/pulse/native" ]]; then
+            ARGS+=("-v" "${host_rt}/pulse/native:/run/containeroid/pulse-native"
+                   "-e" "PULSE_SERVER=unix:/run/containeroid/pulse-native")
+        fi
+        if [[ -S "${host_rt}/pipewire-0" ]]; then
+            ARGS+=("-v" "${host_rt}/pipewire-0:/run/containeroid/pipewire-0"
+                   "-e" "PIPEWIRE_RUNTIME_DIR=/run/containeroid"
+                   "-e" "PIPEWIRE_REMOTE=pipewire-0")
+        fi
+        [[ -d /dev/snd ]] && ARGS+=("--device=/dev/snd")
+    fi
+
+    if [[ "${DEV_CAMERA:-false}" == "true" ]]; then
+        for vdev in /dev/video*; do
+            [[ -e "$vdev" ]] && ARGS+=("--device=$vdev")
+        done
+    fi
+
+    if [[ -n "${DEV_USB:-}" ]]; then
+        IFS=',' read -ra usb_devs <<< "$DEV_USB"
+        for u in "${usb_devs[@]}"; do
+            [[ -e "$u" ]] && ARGS+=("--device=$u")
+        done
+    fi
+
+    if [[ -n "${DEV_BLOCK:-}" ]]; then
+        IFS=',' read -ra blk_devs <<< "$DEV_BLOCK"
+        for b in "${blk_devs[@]}"; do
+            [[ -e "$b" ]] && ARGS+=("--device=$b")
+        done
+    fi
+
+    if [[ -n "${SPLIT_GPG_VAULT:-}" ]]; then
+        local vault_sock="$RUNTIME_DIR/$SPLIT_GPG_VAULT/S.gpg-agent.extra"
+        if [[ -S "$vault_sock" ]]; then
+            ARGS+=("-v" "${vault_sock}:/run/containeroid/S.gpg-agent")
+        fi
+    fi
+
+    if [[ "${CTAP_PROXY:-false}" == "true" && -S /run/pcscd/pcscd.comm ]]; then
+        ARGS+=("-v" "/run/pcscd/pcscd.comm:/run/pcscd/pcscd.comm")
+    fi
+}
+
+start_session_dbus() {
+    local cid="$1"
+    podman exec "$cid" sh -c '
+        if [ ! -S /run/containeroid/dbus.sock ] && command -v dbus-daemon >/dev/null 2>&1; then
+            dbus-daemon --session --fork --address=unix:path=/run/containeroid/dbus.sock >/dev/null 2>&1 || true
+        fi
+    ' >/dev/null 2>&1 || true
+}
+
+ensure_gui_running() {
+    local name="$1"
+    load_conf "$name"
+    local rt_dir="$RUNTIME_DIR/$name"
+    mkdir -p "$rt_dir"
+    local hex_color clip_flag="no"
+    hex_color=$(color_to_hex "$COLOR")
+    [[ "$CLIPBOARD_MODE" == "shared" ]] && clip_flag="yes"
+
+    if [[ "${GUI_MODE}" == "xpra" ]] \
+       && podman exec "coid-$name" command -v xpra >/dev/null 2>&1 \
+       && podman exec "coid-$name" command -v Xvfb >/dev/null 2>&1; then
+
+        if ! podman exec "coid-$name" pgrep -f "xpra start :100" >/dev/null 2>&1 \
+           || [[ ! -S "$rt_dir/xpra.sock" ]]; then
+            rm -f "$rt_dir/xpra.sock"
+            podman exec -d "coid-$name" xpra start :100 \
+                --daemon=no \
+                --bind="/run/containeroid/xpra.sock" \
+                --clipboard="$clip_flag" \
+                --pulseaudio=no \
+                --speaker=off \
+                --microphone=off \
+                --notifications=yes \
+                --exit-with-children=no \
+                --exit-with-client=no \
+                --xvfb="Xvfb +extension Composite -screen 0 3840x2160x24+32 -nolisten tcp"
+
+            for _ in $(seq 1 30); do
+                [[ -S "$rt_dir/xpra.sock" ]] && break
+                sleep 0.2
+            done
+        fi
+
+        local attach_pid=""
+        [[ -f "$rt_dir/xpra-attach.pid" ]] && attach_pid=$(cat "$rt_dir/xpra-attach.pid" 2>/dev/null || true)
+        if [[ -z "$attach_pid" ]] || ! kill -0 "$attach_pid" 2>/dev/null; then
+            if [[ -S "$rt_dir/xpra.sock" ]] && command -v xpra >/dev/null 2>&1; then
+                nohup xpra attach "socket:$rt_dir/xpra.sock" \
+                    --border="${hex_color},4" \
+                    --title="[domU:$name] @title@" \
+                    --clipboard="$clip_flag" \
+                    --resize-display=yes \
+                    --desktop-scaling=off \
+                    --tray=no \
+                    >"$rt_dir/xpra-attach.log" 2>&1 &
+                echo $! > "$rt_dir/xpra-attach.pid"
+                sleep 0.35
+            fi
+        fi
+        echo ":100" > "$rt_dir/x11_display"
+        return 0
+    fi
+
+    if command -v Xephyr >/dev/null 2>&1; then
+        local xephyr_pid="" cur_disp=""
+        [[ -f "$rt_dir/xephyr.pid" ]] && xephyr_pid=$(cat "$rt_dir/xephyr.pid" 2>/dev/null || true)
+        [[ -f "$rt_dir/x11_display" ]] && cur_disp=$(cat "$rt_dir/x11_display" 2>/dev/null || true)
+
+        if [[ -n "$xephyr_pid" ]] && kill -0 "$xephyr_pid" 2>/dev/null \
+           && [[ -n "$cur_disp" && -S "/tmp/.X11-unix/X${cur_disp#:}" ]]; then
+            return 0
+        fi
+
+        rm -f "$rt_dir/xephyr.pid" "$rt_dir/x11_display"
+        local disp_num=$((100 + (RANDOM % 800)))
+        while [[ -S "/tmp/.X11-unix/X${disp_num}" ]]; do
+            disp_num=$((100 + (RANDOM % 800)))
+        done
+
+        nohup Xephyr ":${disp_num}" -ac -resizeable -no-host-grab \
+            -title "[domU:$name ($COLOR)]" -screen 1280x800 \
+            >"$rt_dir/xephyr.log" 2>&1 &
+        echo $! > "$rt_dir/xephyr.pid"
+
+        for _ in $(seq 1 25); do
+            [[ -S "/tmp/.X11-unix/X${disp_num}" ]] && break
+            sleep 0.1
+        done
+        echo ":$disp_num" > "$rt_dir/x11_display"
+        start_openbox_in_container "coid-$name" ":$disp_num" "/home/$USER"
+    fi
+}
+
+cmd_start() {
+    local name="$1"
+    load_conf "$name"
+    if podman container exists "coid-$name" 2>/dev/null && \
+       [[ "$(podman inspect -f '{{.State.Running}}' "coid-$name" 2>/dev/null || echo false)" == "true" ]]; then
+        [[ "$GUI_MODE" != "xephyr-separate" ]] && ensure_gui_running "$name"
+        log "domU '$name' is already running."
+        return 0
+    fi
+
+    sync_template_image "$TEMPLATE" "false"
+
+    local cdir="$CONTAINERS_DIR/$name"
+    local rt_dir="$RUNTIME_DIR/$name"
+    mkdir -p "$rt_dir" "$cdir/private/home/$USER/ContaineroidIncoming" "$cdir/private/usr_local"
+
+    ARGS=()
+    build_podman_args "$name" "$cdir/private/home" "$cdir/private/usr_local" "$rt_dir" "coid-$name"
+
+    if [[ -d /tmp/.X11-unix ]]; then
+        ARGS+=("-v" "/tmp/.X11-unix:/tmp/.X11-unix")
+    fi
+
+    local tag="localhost/containeroid-tpl-${TEMPLATE}:latest"
+    log "Starting domU '$name' (Template: $TEMPLATE, Net: $NETVM, dom0_access: $HOST_SYSTEM, Audio: $DEV_AUDIO, GUI: $GUI_MODE)..."
+    podman run -d "${ARGS[@]}" "$tag" sleep infinity >/dev/null
+    start_session_dbus "coid-$name"
+
+    if [[ "$NETVM" == "nat" || "$NETVM" == "none" ]]; then
+        containeroid-firewall apply "coid-$name" "$name" || true
+    fi
+
+    if [[ "$GUI_MODE" != "xephyr-separate" ]]; then
+        ensure_gui_running "$name"
+    fi
+    log "domU '$name' started."
+}
+
+cmd_stop() {
+    local name="$1"
+    require_container "$name"
+    local rt_dir="$RUNTIME_DIR/$name"
+
+    for pidfile in "$rt_dir"/xpra-attach.pid "$rt_dir"/xephyr*.pid; do
+        if [[ -f "$pidfile" ]]; then
+            kill "$(cat "$pidfile")" 2>/dev/null || true
+            rm -f "$pidfile"
+        fi
+    done
+
+    if podman container exists "coid-$name" 2>/dev/null; then
+        podman rm -f "coid-$name" >/dev/null 2>&1 || true
+    fi
+    for wc in $(podman ps -a --filter "name=^coid-${name}-w" --format "{{.Names}}" 2>/dev/null || true); do
+        podman rm -f "$wc" >/dev/null 2>&1 || true
+    done
+    rm -rf "${rt_dir:?}"/w* "$rt_dir/xpra.sock" "$rt_dir/x11_display" "$rt_dir/dbus.sock"
+    log "Stopped domU '$name' (volatile root cleared; /home and /usr/local preserved)."
+}
+
+cmd_list_apps() {
+    local name="$1"
+    load_conf "$name"
+    sync_template_image "$TEMPLATE" "false"
+    local tag="localhost/containeroid-tpl-${TEMPLATE}:latest"
+    podman run --rm "$tag" sh -c '
+        for c in firefox firefox-esr chromium synaptic xterm bash; do
+            command -v "$c" >/dev/null 2>&1 && echo "$c"
+        done
+        for f in /usr/share/applications/*.desktop; do
+            [ -f "$f" ] || continue
+            e=$(grep -m1 "^Exec=" "$f" | cut -d= -f2- | awk "{print \$1}")
+            [ -n "$e" ] && command -v "$e" >/dev/null 2>&1 && echo "$e"
+        done
+    ' 2>/dev/null | awk '!seen[$0]++'
+}
+
+run_in_separate_window_container() {
+    local name="$1"
+    shift
+    load_conf "$name"
+    sync_template_image "$TEMPLATE" "false"
+
+    local bin="$1"
+    local tag="localhost/containeroid-tpl-${TEMPLATE}:latest"
+    if ! podman run --rm "$tag" sh -c 'command -v "$1" >/dev/null 2>&1' _ "$bin"; then
+        die "Command '$bin' is not installed in domU '$name' (template '$TEMPLATE'). Install it in template '$TEMPLATE' via Synaptic or Template Shell."
+    fi
+
+    local win_id="w$$-$RANDOM"
+    local cid_name="coid-${name}-${win_id}"
+    local cdir="$CONTAINERS_DIR/$name"
+    local win_rt="$RUNTIME_DIR/$name/$win_id"
+    mkdir -p "$win_rt" "$cdir/private/home/$USER/ContaineroidIncoming" "$cdir/private/usr_local"
+
+    ARGS=()
+    build_podman_args "$name" "$cdir/private/home" "$cdir/private/usr_local" "$win_rt" "$cid_name"
+    [[ -d /tmp/.X11-unix ]] && ARGS+=("-v" "/tmp/.X11-unix:/tmp/.X11-unix")
+
+    local disp_num=$((100 + (RANDOM % 800)))
+    while [[ -S "/tmp/.X11-unix/X${disp_num}" ]]; do
+        disp_num=$((100 + (RANDOM % 800)))
+    done
+
+    nohup Xephyr ":${disp_num}" -ac -resizeable -no-host-grab \
+        -title "[domU:$name] ($COLOR) - $bin" -screen 1280x800 \
+        >"$win_rt/xephyr.log" 2>&1 &
+    local xephyr_pid=$!
+    echo "$xephyr_pid" > "$RUNTIME_DIR/$name/xephyr-${win_id}.pid"
+
+    for _ in $(seq 1 25); do
+        [[ -S "/tmp/.X11-unix/X${disp_num}" ]] && break
+        sleep 0.1
+    done
+
+    podman run -d "${ARGS[@]}" "$tag" sleep infinity >/dev/null
+    start_session_dbus "$cid_name"
+    if [[ "$NETVM" == "nat" || "$NETVM" == "none" ]]; then
+        containeroid-firewall apply "$cid_name" "$name" || true
+    fi
+
+    start_openbox_in_container "$cid_name" ":$disp_num" "/home/$USER"
+
+    local cmd_to_run=("$@")
+    # If launching Firefox while another Firefox instance holds the profile lock,
+    # launch with a clean cloned temporary profile so multiple separate containers work simultaneously.
+    if [[ "$bin" == "firefox" || "$bin" == "firefox-esr" ]]; then
+        if ls "$cdir/private/home/$USER/.mozilla/firefox"/*/.parentlock >/dev/null 2>&1 \
+           || ls "$cdir/private/home/$USER/.mozilla/firefox"/*/lock >/dev/null 2>&1; then
+            if pgrep -f "firefox" >/dev/null 2>&1 && \
+               [[ $(podman ps --filter "name=^coid-${name}" --format "{{.Names}}" | wc -l) -gt 1 ]]; then
+                local prof_dir="/tmp/ff-prof-${win_id}"
+                podman exec "$cid_name" sh -c "
+                    mkdir -p '$prof_dir'
+                    src=\$(ls -d \"\$HOME/.mozilla/firefox\"/*.default* 2>/dev/null | head -n1)
+                    if [ -n \"\$src\" ]; then cp -a \"\$src/.\" '$prof_dir/' 2>/dev/null || true; rm -f '$prof_dir/.parentlock' '$prof_dir/lock'; fi
+                " >/dev/null 2>&1 || true
+                cmd_to_run=("$bin" "--no-remote" "-profile" "$prof_dir" "${@:2}")
+            fi
+        fi
+    fi
+
+    # Supervisor waits for app or Xephyr window close, then tears down this container cleanly
+    nohup bash -c '
+        cid="$1"; disp="$2"; xpid="$3"; rt="$4"; pidf="$5"; shift 5
+        podman exec -e "DISPLAY=$disp" -e "HOME='"$HOME"'" \
+            -e "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/containeroid/dbus.sock" \
+            "$cid" "$@" >/dev/null 2>&1 || true
+        kill "$xpid" 2>/dev/null || true
+        podman rm -f "$cid" >/dev/null 2>&1 || true
+        rm -rf "$rt" "$pidf"
+    ' _ "$cid_name" ":$disp_num" "$xephyr_pid" "$win_rt" "$RUNTIME_DIR/$name/xephyr-${win_id}.pid" "${cmd_to_run[@]}" \
+        >/dev/null 2>&1 &
+}
+
+cmd_run() {
+    local name="$1"
+    shift
+    [[ $# -gt 0 ]] || die "Usage: containeroid run <domU> <command...>"
+    load_conf "$name"
+
+    if [[ "${GUI_MODE}" == "xephyr-separate" ]] && command -v Xephyr >/dev/null 2>&1; then
+        run_in_separate_window_container "$name" "$@"
+        return 0
+    fi
+
+    if ! (podman container exists "coid-$name" 2>/dev/null && \
+          [[ "$(podman inspect -f '{{.State.Running}}' "coid-$name" 2>/dev/null || echo false)" == "true" ]]); then
+        cmd_start "$name"
+    else
+        ensure_gui_running "$name"
+    fi
+
+    local bin="$1"
+    if ! podman exec "coid-$name" sh -c 'command -v "$1" >/dev/null 2>&1' _ "$bin"; then
+        die "Command '$bin' is not installed in domU '$name' (template '$TEMPLATE'). Install it in template '$TEMPLATE' via Synaptic or Template Shell."
+    fi
+
+    local rt_dir="$RUNTIME_DIR/$name"
+    local disp=":100"
+    [[ -f "$rt_dir/x11_display" ]] && disp=$(cat "$rt_dir/x11_display")
+
+    podman exec -d -e "DISPLAY=$disp" -e "HOME=/home/$USER" \
+        -e "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/containeroid/dbus.sock" \
+        "coid-$name" "$@"
+}
+
+cmd_shell() {
+    local name="$1"
+    if ! (podman container exists "coid-$name" 2>/dev/null && \
+          [[ "$(podman inspect -f '{{.State.Running}}' "coid-$name" 2>/dev/null || echo false)" == "true" ]]); then
+        cmd_start "$name"
+    fi
+    podman exec -it -e "HOME=/home/$USER" "coid-$name" /bin/bash || podman exec -it "coid-$name" /bin/sh
+}
+
+# --- DISPOSABLE CONTAINERS (DVMTemplateMixin) ---
+cmd_disp() {
+    local dvm_tpl="$1"
+    shift || true
+    load_conf "$dvm_tpl"
+    [[ "${DVM_TEMPLATE:-false}" == "true" ]] \
+        || die "domU '$dvm_tpl' does not have DVM_TEMPLATE enabled."
+
+    sync_template_image "$TEMPLATE" "false"
+
+    local disp_name="disp-${dvm_tpl}-$$"
+    local tmp_base="/tmp/containeroid-${disp_name}"
+    local src_priv="$CONTAINERS_DIR/$dvm_tpl/private"
+    mkdir -p "$tmp_base"/{home,usr_local,work_h,work_u,upper_h,upper_u,rt}
+
+    local using_overlay=false
+    if command -v fuse-overlayfs >/dev/null 2>&1; then
+        fuse-overlayfs -o "lowerdir=$src_priv/home,upperdir=$tmp_base/upper_h,workdir=$tmp_base/work_h" "$tmp_base/home"
+        fuse-overlayfs -o "lowerdir=$src_priv/usr_local,upperdir=$tmp_base/upper_u,workdir=$tmp_base/work_u" "$tmp_base/usr_local"
+        using_overlay=true
+    else
+        cp -a --reflink=auto "$src_priv/home/." "$tmp_base/home/"
+        cp -a --reflink=auto "$src_priv/usr_local/." "$tmp_base/usr_local/"
+    fi
+
+    cleanup_disp() {
+        podman rm -f "coid-$disp_name" >/dev/null 2>&1 || true
+        [[ -f "$tmp_base/rt/xpra-attach.pid" ]] && kill "$(cat "$tmp_base/rt/xpra-attach.pid")" 2>/dev/null || true
+        [[ -f "$tmp_base/rt/xephyr.pid" ]] && kill "$(cat "$tmp_base/rt/xephyr.pid")" 2>/dev/null || true
+        if [[ "$using_overlay" == "true" ]]; then
+            fusermount -u "$tmp_base/home" 2>/dev/null || true
+            fusermount -u "$tmp_base/usr_local" 2>/dev/null || true
+        fi
+        rm -rf "$tmp_base"
+        log "Disposable domU '$disp_name' self-destructed."
+    }
+    trap cleanup_disp EXIT INT TERM
+
+    mkdir -p "$CONTAINERS_DIR/$disp_name"
+    cp "$CONTAINERS_DIR/$dvm_tpl/container.conf" "$CONTAINERS_DIR/$disp_name/container.conf"
+    cp "$CONTAINERS_DIR/$dvm_tpl/features.conf" "$CONTAINERS_DIR/$disp_name/features.conf" 2>/dev/null || true
+    save_conf_key "$disp_name" "NAME" "$disp_name"
+
+    ARGS=()
+    build_podman_args "$disp_name" "$tmp_base/home" "$tmp_base/usr_local" "$tmp_base/rt" "coid-$disp_name"
+    [[ -d /tmp/.X11-unix ]] && ARGS+=("-v" "/tmp/.X11-unix:/tmp/.X11-unix")
+    rm -rf "$CONTAINERS_DIR/$disp_name"
+
+    local tag="localhost/containeroid-tpl-${TEMPLATE}:latest"
+    log "Launching Disposable domU '$disp_name' from '$dvm_tpl'..."
+    podman run -d "${ARGS[@]}" "$tag" sleep infinity >/dev/null
+    start_session_dbus "coid-$disp_name"
+
+    local disp=":100"
+    if [[ "${GUI_MODE}" == "xpra" ]] \
+       && podman exec "coid-$disp_name" command -v xpra >/dev/null 2>&1 \
+       && podman exec "coid-$disp_name" command -v Xvfb >/dev/null 2>&1; then
+        podman exec -d "coid-$disp_name" xpra start :100 --daemon=no \
+            --bind="/run/containeroid/xpra.sock" --clipboard=no \
+            --pulseaudio=no --speaker=off --microphone=off \
+            --xvfb="Xvfb +extension Composite -screen 0 3840x2160x24+32 -nolisten tcp" >/dev/null 2>&1 || true
+        for _ in $(seq 1 25); do
+            [[ -S "$tmp_base/rt/xpra.sock" ]] && break
+            sleep 0.2
+        done
+        if [[ -S "$tmp_base/rt/xpra.sock" ]] && command -v xpra >/dev/null 2>&1; then
+            xpra attach "socket:$tmp_base/rt/xpra.sock" --border="#ff7800,4" \
+                --title="[domU:$disp_name] @title@" --clipboard=no \
+                --resize-display=yes --desktop-scaling=off >/dev/null 2>&1 &
+            echo $! > "$tmp_base/rt/xpra-attach.pid"
+        fi
+    elif command -v Xephyr >/dev/null 2>&1; then
+        local dn=$((100 + (RANDOM % 800)))
+        Xephyr ":${dn}" -ac -resizeable -no-host-grab \
+            -title "[domU:$disp_name (disposable)]" -screen 1280x800 >/dev/null 2>&1 &
+        echo $! > "$tmp_base/rt/xephyr.pid"
+        for _ in $(seq 1 20); do
+            [[ -S "/tmp/.X11-unix/X${dn}" ]] && break
+            sleep 0.1
+        done
+        disp=":$dn"
+        start_openbox_in_container "coid-$disp_name" "$disp" "/home/$USER"
+    fi
+
+    if [[ $# -gt 0 ]]; then
+        podman exec -it -e "DISPLAY=$disp" -e "HOME=/home/$USER" \
+            -e "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/containeroid/dbus.sock" \
+            "coid-$disp_name" "$@" || true
+    else
+        podman exec -it -e "DISPLAY=$disp" -e "HOME=/home/$USER" \
+            -e "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/containeroid/dbus.sock" \
+            "coid-$disp_name" xterm || true
+    fi
+}
+
+# --- INTER-DOMAIN FILE TRANSFER ---
+cmd_send_file() {
+    local src_file="$1" target="$2" sender="${3:-dom0}"
+    [[ -f "$src_file" ]] || die "File not found: $src_file"
+    require_container "$target"
+    local incoming="$CONTAINERS_DIR/$target/private/home/$USER/ContaineroidIncoming/$sender"
+    mkdir -p "$incoming"
+    cp -a "$src_file" "$incoming/"
+    log "Copied '$(basename "$src_file")' ($sender -> domU:$target) [$incoming]"
+}
+
+# --- FEATURES & SETTINGS ---
+cmd_feature() {
+    local name="$1" key="${2:-}" val="${3:-}"
+    require_container "$name"
+    local ffile="$CONTAINERS_DIR/$name/features.conf"
+    if [[ -z "$key" ]]; then
+        cat "$ffile"
+    elif [[ -z "$val" ]]; then
+        grep "^${key}=" "$ffile" | cut -d= -f2- || true
+    else
+        sed -i "/^${key}=/d" "$ffile"
+        echo "${key}=${val}" >> "$ffile"
+        log "Set feature $key=$val on domU '$name'."
+    fi
+}
+
+cmd_set() {
+    local name="$1" key="$2" val="$3"
+    save_conf_key "$name" "$key" "$val"
+    if [[ "$key" == "AUTOSTART" ]]; then
+        if [[ "$val" == "true" ]]; then
+            systemctl --user enable "containeroid@${name}.service" >/dev/null 2>&1 || true
+        else
+            systemctl --user disable "containeroid@${name}.service" >/dev/null 2>&1 || true
+        fi
+    fi
+    log "Updated domU $name: $key=$val"
+}
+
+# --- APPLICATION MENU SYNC ---
+cmd_sync_apps() {
+    local name="$1"
+    load_conf "$name"
+    sync_template_image "$TEMPLATE" "false"
+    local tag="localhost/containeroid-tpl-${TEMPLATE}:latest"
+    local wl="$CONTAINERS_DIR/$name/apps.whitelist"
+
+    rm -f "$APPS_DIR"/containeroid-"$name"-*.desktop
+    local raw_apps
+    raw_apps=$(podman run --rm "$tag" sh -c '
+        for f in /usr/share/applications/*.desktop; do
+            [ -f "$f" ] || continue
+            b=$(basename "$f")
+            n=$(grep -m1 "^Name=" "$f" | cut -d= -f2-)
+            e=$(grep -m1 "^Exec=" "$f" | cut -d= -f2- | sed "s/ %[a-zA-Z]//g")
+            printf "%s\t%s\t%s\n" "$b" "$n" "$e"
+        done
+    ' 2>/dev/null || true)
+
+    while IFS=$'\t' read -r base app_name exec_cmd; do
+        [[ -z "$base" || -z "$exec_cmd" ]] && continue
+        if [[ -s "$wl" ]] && ! grep -qx "$base" "$wl"; then
+            continue
+        fi
+        cat > "$APPS_DIR/containeroid-${name}-${base}" <<EOF
+[Desktop Entry]
+Name=[domU:$name] ${app_name:-$base}
+Exec=$HOME/.local/bin/containeroid run $name $exec_cmd
+Icon=applications-system
+Terminal=false
+Type=Application
+Categories=Containeroid;
+EOF
+    done <<< "$raw_apps"
+    log "Synced application menu entries for domU '$name'."
+}
+
+# --- ENCRYPTED BACKUP & RESTORE ---
+cmd_backup() {
+    local name="$1" out_file="${2:-$BACKUPS_DIR/${name}-$(date +%Y%m%d-%H%M%S).tar.gz.gpg}"
+    require_container "$name"
+    local was_running=false
+    if is_running "$name"; then
+        was_running=true
+        cmd_stop "$name"
+    fi
+    tar -C "$CONTAINERS_DIR" -czf - "$name" | gpg --symmetric --cipher-algo AES256 -o "$out_file"
+    [[ "$was_running" == "true" ]] && cmd_start "$name"
+    log "Encrypted backup saved: $out_file"
+}
+
+cmd_restore() {
+    local enc_file="$1"
+    [[ -f "$enc_file" ]] || die "Backup file not found: $enc_file"
+    gpg -d "$enc_file" | tar -C "$CONTAINERS_DIR" -xzf -
+    log "Restored domU from $enc_file"
+}
+
+cmd_list() {
+    printf "%-16s %-10s %-10s %-8s %-12s %-10s %-10s\n" \
+        "DOMAIN" "STATE" "TEMPLATE" "COLOR" "NETVM" "DOM0_ACC" "CLIPBOARD"
+    for tpl in $(cmd_template_list); do
+        local tstate="stopped"
+        is_tpl_running "$tpl" && tstate="running"
+        printf "%-16s %-10s %-10s %-8s %-12s %-10s %-10s\n" \
+            "tpl:$tpl" "$tstate" "(persist)" "purple" "nat" "false" "disabled"
+    done
+    for dir in "$CONTAINERS_DIR"/*; do
+        [[ -f "$dir/container.conf" ]] || continue
+        local n state="stopped"
+        n=$(basename "$dir")
+        # shellcheck disable=SC1090
+        source "$dir/container.conf"
+        is_running "$n" && state="running"
+        printf "%-16s %-10s %-10s %-8s %-12s %-10s %-10s\n" \
+            "domU:$n" "$state" "$TEMPLATE" "$COLOR" "$NETVM" "$HOST_SYSTEM" "$CLIPBOARD_MODE"
+    done
+}
+
+usage() {
+    cat <<EOF
+Containeroid (dom0 Manager for Persistent Templates & Hardware-Capable domU AppContainers)
+
+Usage:
+  containeroid list
+  containeroid create <domU> [template] [color] [netvm] [dom0_access] [clip_mode] [gui_mode]
+  containeroid remove <domU>
+  containeroid start|stop|shell <domU>
+  containeroid list-apps <domU>
+  containeroid run <domU> <command...>
+  containeroid disp <dvm_template_domU> [command...]
+  containeroid set <domU> <KEY> <VALUE>
+  containeroid feature <domU> [key] [value]
+  containeroid send-file <file> <target_domU> [sender_dom0_or_domU]
+  containeroid sync-apps <domU>
+  containeroid backup <domU> [out.tar.gz.gpg]
+  containeroid restore <file.tar.gz.gpg>
+  containeroid template-create <tpl_name> [oci_base_image]
+  containeroid template-start|template-stop|template-update <tpl_name>
+  containeroid template-run <tpl_name> <command...>
+  containeroid template-shell|template-synaptic|template-remove <tpl_name>
+  containeroid template-list
+EOF
+}
+
+case "${1:-}" in
+    list)              cmd_list ;;
+    create)            shift; cmd_create "$@" ;;
+    remove)            shift; cmd_remove "$@" ;;
+    start)             shift; cmd_start "$@" ;;
+    stop)              shift; cmd_stop "$@" ;;
+    list-apps)         shift; cmd_list_apps "$@" ;;
+    run)               shift; cmd_run "$@" ;;
+    shell)             shift; cmd_shell "$@" ;;
+    disp)              shift; cmd_disp "$@" ;;
+    set)               shift; cmd_set "$@" ;;
+    feature)           shift; cmd_feature "$@" ;;
+    send-file)         shift; cmd_send_file "$@" ;;
+    sync-apps)         shift; cmd_sync_apps "$@" ;;
+    backup)            shift; cmd_backup "$@" ;;
+    restore)           shift; cmd_restore "$@" ;;
+    template-create)   shift; cmd_template_create "$@" ;;
+    template-start)    shift; cmd_template_start "$@" ;;
+    template-stop)     shift; cmd_template_stop "$@" ;;
+    template-run)      shift; cmd_template_run "$@" ;;
+    template-update)   shift; cmd_template_update "$@" ;;
+    template-shell)    shift; cmd_template_shell "$@" ;;
+    template-synaptic) shift; cmd_template_synaptic "$@" ;;
+    template-remove)   shift; cmd_template_remove "$@" ;;
+    template-list)     cmd_template_list ;;
+    *)                 usage; exit 1 ;;
+esac
+EOF_CONTAINEROID
+
+# --- 3. Install External Firewall Helper (dom0 -> domU netns): containeroid-firewall ---
+cat > "$BIN_DIR/containeroid-firewall" <<'EOF_FW'
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PATH="$HOME/.local/bin:$PATH"
+DATA_DIR="${CONTAINEROID_DATA:-$HOME/.local/share/containeroid}"
+
+apply_rules() {
+    local target_cid="$1"
+    local domu_name="${2:-$1}"
+    local cid="$target_cid"
+    podman container exists "$cid" 2>/dev/null || cid="coid-$target_cid"
+
+    local rules_file="$DATA_DIR/containers/$domu_name/firewall.rules"
+    local pid
+    pid=$(podman inspect -f '{{.State.Pid}}' "$cid" 2>/dev/null || true)
+    [[ -n "$pid" && "$pid" != "0" ]] || exit 0
+
+    local nft_script
+    nft_script=$(mktemp)
+    cat > "$nft_script" <<'EOF'
+flush ruleset
+table inet containeroid_fw {
+    chain output {
+        type filter hook output priority 0; policy accept;
+        oif "lo" accept
+        ct state established,related accept
+EOF
+
+    if [[ -f "$rules_file" ]]; then
+        while IFS=' ' read -r action target proto port; do
+            [[ -z "${action:-}" || "$action" =~ ^# ]] && continue
+            local verdict="drop"
+            [[ "$action" == "ALLOW" ]] && verdict="accept"
+            local rule="        ip daddr $target"
+            if [[ "$proto" != "any" && -n "${proto:-}" ]]; then
+                rule+=" $proto"
+                [[ "$port" != "any" && -n "${port:-}" ]] && rule+=" dport $port"
+            fi
+            echo "$rule $verdict" >> "$nft_script"
+        done < "$rules_file"
+    fi
+
+    cat >> "$nft_script" <<'EOF'
+        ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } drop
+    }
+}
+EOF
+
+    nsenter --user --net --target "$pid" nft -f "$nft_script" 2>/dev/null || true
+    rm -f "$nft_script"
+}
+
+case "${1:-}" in
+    apply) apply_rules "${2:?domU or container required}" "${3:-$2}" ;;
+    *)     echo "Usage: containeroid-firewall apply <container_or_domU> [domU]"; exit 1 ;;
+esac
+EOF_FW
+
+# --- 4. Install Mediated Clipboard Daemon (dom0 broker): containeroid-clipd ---
+cat > "$BIN_DIR/containeroid-clipd" <<'EOF_CLIPD'
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PATH="$HOME/.local/bin:$PATH"
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}/containeroid"
+CLIP_BUF="$RUNTIME_DIR/global_clipboard.buf"
+mkdir -p "$RUNTIME_DIR"
+chmod 700 "$RUNTIME_DIR"
+
+get_active_domain() {
+    local title
+    title=$(xdotool getactivewindow getwindowname 2>/dev/null || echo "")
+    if [[ "$title" =~ ^\[domU:([a-zA-Z0-9_-]+) ]]; then
+        echo "${BASH_REMATCH[1]}"
+    elif [[ "$title" =~ ^\[([a-zA-Z0-9_-]+) ]]; then
+        echo "${BASH_REMATCH[1]}"
+    else
+        echo "dom0"
+    fi
+}
+
+get_domu_target_and_disp() {
+    local dom="$1"
+    if podman container exists "coid-$dom" 2>/dev/null; then
+        local dfile="$RUNTIME_DIR/$dom/x11_display"
+        local d=":100"
+        [[ -f "$dfile" ]] && d=$(cat "$dfile")
+        echo "coid-$dom $d"
+        return 0
+    fi
+    local wc
+    wc=$(podman ps --filter "name=^coid-${dom}-w" --format "{{.Names}}" 2>/dev/null | head -n1 || true)
+    if [[ -n "$wc" ]]; then
+        echo "$wc :100"
+    fi
+}
+
+case "${1:-}" in
+    copy)
+        src="${2:-$(get_active_domain)}"
+        if [[ "$src" == "dom0" || "$src" == "host" ]]; then
+            xclip -o -selection clipboard > "$CLIP_BUF" 2>/dev/null || true
+            label="dom0"
+        else
+            read -r cid disp <<< "$(get_domu_target_and_disp "$src")"
+            if [[ -n "${cid:-}" ]]; then
+                podman exec "$cid" sh -c "DISPLAY=$disp xclip -o -selection clipboard" \
+                    > "$CLIP_BUF" 2>/dev/null || true
+            fi
+            label="domU:$src"
+        fi
+        notify-send "Containeroid (dom0) Clipboard" "Copied from [$label] to secure dom0 buffer" 2>/dev/null || true
+        ;;
+    paste)
+        dst="${2:-$(get_active_domain)}"
+        [[ -f "$CLIP_BUF" ]] || exit 0
+        if [[ "$dst" == "dom0" || "$dst" == "host" ]]; then
+            xclip -i -selection clipboard < "$CLIP_BUF" 2>/dev/null || true
+            label="dom0"
+        else
+            read -r cid disp <<< "$(get_domu_target_and_disp "$dst")"
+            if [[ -n "${cid:-}" ]]; then
+                podman exec -i "$cid" sh -c "DISPLAY=$disp xclip -i -selection clipboard" \
+                    < "$CLIP_BUF" 2>/dev/null || true
+            fi
+            label="domU:$dst"
+        fi
+        notify-send "Containeroid (dom0) Clipboard" "Staged dom0 buffer into [$label] clipboard" 2>/dev/null || true
+        ;;
+    clear)
+        rm -f "$CLIP_BUF"
+        ;;
+    *)
+        echo "Usage: containeroid-clipd {copy|paste|clear} [domU_name|dom0]"
+        exit 1
+        ;;
+esac
+EOF_CLIPD
+
+# --- 5. Install KDE Breeze Dark Qt GUI (runs on dom0): containeroid-gui ---
+cat > "$BIN_DIR/containeroid-gui" <<'EOF_GUI'
+#!/usr/bin/env python3
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+os.environ["PATH"] = f"{Path.home() / '.local' / 'bin'}:{os.environ.get('PATH', '')}"
+
+# Qt5 / Qt6 / PySide6 compatibility shim
+QtCore = QtGui = QtWidgets = None
+for mod in ("PyQt6", "PySide6", "PyQt5"):
+    try:
+        QtCore = __import__(f"{mod}.QtCore", fromlist=["Qt", "QTimer"])
+        QtGui = __import__(f"{mod}.QtGui", fromlist=["QColor", "QFont", "QIcon"])
+        QtWidgets = __import__(f"{mod}.QtWidgets", fromlist=["QApplication"])
+        break
+    except ImportError:
+        continue
+
+if QtWidgets is None:
+    print("ERROR: PyQt6 / PySide6 / PyQt5 not found.", file=sys.stderr)
+    sys.exit(1)
+
+Qt = QtCore.Qt
+Align = getattr(Qt, "AlignmentFlag", Qt)
+Orient = getattr(Qt, "Orientation", Qt)
+Role = getattr(Qt, "ItemDataRole", Qt)
+FrameShape = getattr(QtWidgets.QFrame, "Shape", QtWidgets.QFrame)
+FrameShadow = getattr(QtWidgets.QFrame, "Shadow", QtWidgets.QFrame)
+SizePolicy = getattr(QtWidgets.QSizePolicy, "Policy", QtWidgets.QSizePolicy)
+MsgBtn = getattr(QtWidgets.QMessageBox, "StandardButton", QtWidgets.QMessageBox)
+DlgCode = getattr(QtWidgets.QDialog, "DialogCode", QtWidgets.QDialog)
+
+DATA_DIR = Path(os.environ.get("CONTAINEROID_DATA", str(Path.home() / ".local" / "share" / "containeroid")))
+CONTAINERS_DIR = DATA_DIR / "containers"
+
+COLOR_HEX = {
+    "red": "#e01b24",
+    "orange": "#ff7800",
+    "yellow": "#f5c211",
+    "green": "#2ec27e",
+    "blue": "#1c71d8",
+    "purple": "#9141ac",
+    "gray": "#77767b",
+    "black": "#241f31",
+}
+
+BREEZE_DARK_QSS = """
+QMainWindow, QDialog {
+    background-color: #1b1e20;
+    color: #eff0f1;
+    font-family: "Noto Sans", "Inter", "Segoe UI", sans-serif;
+    font-size: 10pt;
+}
+QWidget#Sidebar {
+    background-color: #232629;
+    border-right: 1px solid #3b4045;
+}
+QWidget#TopBar {
+    background-color: #232629;
+    border-bottom: 1px solid #3b4045;
+}
+QWidget#BottomBar {
+    background-color: #232629;
+    border-top: 1px solid #3b4045;
+}
+QScrollArea, QWidget#ScrollContent {
+    background-color: #1b1e20;
+    border: none;
+}
+QLineEdit, QComboBox, QSpinBox, QPlainTextEdit {
+    background-color: #2a2e32;
+    color: #eff0f1;
+    border: 1px solid #41464b;
+    border-radius: 4px;
+    padding: 5px 8px;
+    selection-background-color: #da4453;
+}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus {
+    border: 1px solid #da4453;
+}
+QComboBox::drop-down {
+    border: none;
+    width: 24px;
+}
+QComboBox QAbstractItemView {
+    background-color: #2a2e32;
+    color: #eff0f1;
+    border: 1px solid #41464b;
+    selection-background-color: #da4453;
+}
+QListWidget#NavList {
+    background-color: #232629;
+    border: none;
+    outline: none;
+    padding: 4px;
+}
+QListWidget#NavList::item {
+    padding: 7px 10px;
+    border-radius: 4px;
+    color: #eff0f1;
+    margin: 1px 2px;
+}
+QListWidget#NavList::item:hover {
+    background-color: #31363b;
+}
+QListWidget#NavList::item:selected {
+    background-color: #da4453;
+    color: #ffffff;
+    font-weight: 600;
+}
+QPushButton {
+    background-color: #31363b;
+    color: #eff0f1;
+    border: 1px solid #484d52;
+    border-radius: 4px;
+    padding: 6px 14px;
+}
+QPushButton:hover {
+    background-color: #3c4248;
+    border-color: #da4453;
+}
+QPushButton:pressed {
+    background-color: #da4453;
+    color: #ffffff;
+}
+QPushButton#PrimaryBtn {
+    background-color: #c0392b;
+    border-color: #da4453;
+    color: #ffffff;
+    font-weight: 600;
+}
+QPushButton#PrimaryBtn:hover {
+    background-color: #da4453;
+}
+QPushButton#DangerBtn:hover {
+    background-color: #a93226;
+    border-color: #e74c3c;
+}
+QCheckBox {
+    spacing: 8px;
+    color: #eff0f1;
+}
+QCheckBox::indicator {
+    width: 16px;
+    height: 16px;
+    border-radius: 3px;
+    border: 1px solid #5c6166;
+    background-color: #2a2e32;
+}
+QCheckBox::indicator:checked {
+    background-color: #da4453;
+    border-color: #da4453;
+}
+QSlider::groove:horizontal {
+    height: 4px;
+    background: #3b4045;
+    border-radius: 2px;
+}
+QSlider::sub-page:horizontal {
+    background: #da4453;
+    border-radius: 2px;
+}
+QSlider::handle:horizontal {
+    background: #9da5ab;
+    border: 1px solid #eff0f1;
+    width: 14px;
+    height: 14px;
+    margin: -5px 0;
+    border-radius: 7px;
+}
+QSlider::handle:horizontal:hover {
+    background: #eff0f1;
+    border-color: #da4453;
+}
+QLabel#SectionTitle {
+    color: #9da5ab;
+    font-size: 9pt;
+    font-weight: 700;
+    padding-top: 6px;
+}
+QLabel#HeaderTitle {
+    font-size: 13pt;
+    font-weight: 600;
+    color: #eff0f1;
+}
+QLabel#MutedLabel {
+    color: #9da5ab;
+    font-size: 9pt;
+}
+QFrame#Divider {
+    color: #3b4045;
+    background-color: #3b4045;
+    max-height: 1px;
+}
+"""
+
+
+def run_cli(args, check=True):
+    proc = subprocess.run(
+        ["containeroid"] + args,
+        capture_output=True,
+        text=True,
+    )
+    if check and proc.returncode != 0:
+        msg = proc.stderr.strip() or proc.stdout.strip() or f"Command failed: {' '.join(args)}"
+        raise RuntimeError(msg)
+    return proc.stdout.strip()
+
+
+def spawn_cli(args):
+    subprocess.Popen(
+        ["containeroid"] + args,
+        start_new_session=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def get_running_counts():
+    domus = {}
+    tpls = set()
+    try:
+        out = subprocess.check_output(
+            ["podman", "ps", "--filter", "name=^coid-", "--format", "{{.Names}}"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        for line in out.splitlines():
+            n = line.strip()
+            if n.startswith("coid-tpl-"):
+                tpls.add(n[9:])
+            elif n.startswith("coid-"):
+                rest = n[5:]
+                m = re.match(r"^(.+)-w\d+-\d+$", rest)
+                base = m.group(1) if m else rest
+                domus[base] = domus.get(base, 0) + 1
+    except Exception:
+        pass
+    return domus, tpls
+
+
+def list_templates():
+    try:
+        out = run_cli(["template-list"], check=False)
+        return [x.strip() for x in out.splitlines() if x.strip()]
+    except Exception:
+        return []
+
+
+def read_domus():
+    domus = []
+    if not CONTAINERS_DIR.exists():
+        return domus
+    for cdir in sorted(CONTAINERS_DIR.iterdir()):
+        conf = cdir / "container.conf"
+        if not conf.is_file():
+            continue
+        meta = {}
+        for line in conf.read_text(errors="ignore").splitlines():
+            if "=" in line and not line.strip().startswith("#"):
+                k, v = line.split("=", 1)
+                meta[k.strip()] = v.strip().strip('"').strip("'")
+        domus.append((cdir.name, meta))
+    return domus
+
+
+def make_divider():
+    line = QtWidgets.QFrame()
+    line.setObjectName("Divider")
+    line.setFrameShape(FrameShape.HLine)
+    line.setFrameShadow(FrameShadow.Sunken)
+    return line
+
+
+def color_dot_icon(hex_col):
+    pm = QtGui.QPixmap(12, 12)
+    pm.fill(QtGui.QColor(0, 0, 0, 0))
+    p = QtGui.QPainter(pm)
+    p.setRenderHint(getattr(QtGui.QPainter, "RenderHint", QtGui.QPainter).Antialiasing)
+    p.setBrush(QtGui.QColor(hex_col))
+    p.setPen(QtGui.QColor("#111111"))
+    p.drawEllipse(1, 1, 10, 10)
+    p.end()
+    return QtGui.QIcon(pm)
+
+
+class NewDomUDialog(QtWidgets.QDialog):
+    def __init__(self, templates, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Create New domU AppContainer")
+        self.setMinimumWidth(480)
+        layout = QtWidgets.QVBoxLayout(self)
+        form = QtWidgets.QFormLayout()
+        form.setLabelAlignment(Align.AlignRight | Align.AlignVCenter)
+        form.setSpacing(10)
+
+        self.name_edit = QtWidgets.QLineEdit()
+        self.name_edit.setPlaceholderText("e.g. work, banking, untrusted, vault")
+        self.tpl_combo = QtWidgets.QComboBox()
+        self.tpl_combo.addItems(templates if templates else ["debian (auto-create)"])
+        self.color_combo = QtWidgets.QComboBox()
+        for c, hx in COLOR_HEX.items():
+            self.color_combo.addItem(color_dot_icon(hx), c)
+        self.color_combo.setCurrentText("blue")
+
+        self.net_combo = QtWidgets.QComboBox()
+        self.net_combo.addItems(["nat", "none", "dom0", "sys-firewall", "sys-vpn", "sys-tor"])
+        self.gui_combo = QtWidgets.QComboBox()
+        self.gui_combo.addItems(["xephyr-separate", "xephyr", "xpra"])
+        self.clip_combo = QtWidgets.QComboBox()
+        self.clip_combo.addItems(["mediated", "shared", "disabled"])
+        self.dom0_chk = QtWidgets.QCheckBox("Allow dom0 filesystem (/mnt/dom0), IPC & udev access")
+
+        form.addRow("domU Name:", self.name_edit)
+        form.addRow("Template:", self.tpl_combo)
+        form.addRow("Trust Color Label:", self.color_combo)
+        form.addRow("Internet / NetVM:", self.net_combo)
+        form.addRow("Window Isolation:", self.gui_combo)
+        form.addRow("Clipboard Mode:", self.clip_combo)
+        form.addRow("dom0 Access:", self.dom0_chk)
+        layout.addLayout(form)
+
+        btns = QtWidgets.QHBoxLayout()
+        btns.addStretch()
+        cancel_btn = QtWidgets.QPushButton("Cancel")
+        cancel_btn.clicked.connect(self.reject)
+        create_btn = QtWidgets.QPushButton("Create domU")
+        create_btn.setObjectName("PrimaryBtn")
+        create_btn.clicked.connect(self.accept)
+        btns.addWidget(cancel_btn)
+        btns.addWidget(create_btn)
+        layout.addLayout(btns)
+
+
+class LaunchAppDialog(QtWidgets.QDialog):
+    def __init__(self, domu_name, apps, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Launch App in domU:{domu_name}")
+        self.setMinimumSize(420, 380)
+        layout = QtWidgets.QVBoxLayout(self)
+
+        layout.addWidget(QtWidgets.QLabel(f"Select an application to run inside <b>domU:{domu_name}</b>:"))
+        self.app_list = QtWidgets.QListWidget()
+        for app in apps:
+            self.app_list.addItem(app)
+        if apps:
+            self.app_list.setCurrentRow(0)
+        self.app_list.itemDoubleClicked.connect(lambda *_: self.accept())
+        layout.addWidget(self.app_list)
+
+        self.custom_edit = QtWidgets.QLineEdit()
+        self.custom_edit.setPlaceholderText("Or type a custom command (e.g. firefox, chromium, synaptic, xterm)")
+        layout.addWidget(self.custom_edit)
+
+        self.disp_chk = QtWidgets.QCheckBox("Run inside a self-destructing Disposable container (if DVM enabled)")
+        layout.addWidget(self.disp_chk)
+
+        btns = QtWidgets.QHBoxLayout()
+        btns.addStretch()
+        cancel_btn = QtWidgets.QPushButton("Cancel")
+        cancel_btn.clicked.connect(self.reject)
+        run_btn = QtWidgets.QPushButton("Launch")
+        run_btn.setObjectName("PrimaryBtn")
+        run_btn.clicked.connect(self.accept)
+        btns.addWidget(cancel_btn)
+        btns.addWidget(run_btn)
+        layout.addLayout(btns)
+
+    def selected_command(self):
+        txt = self.custom_edit.text().strip()
+        if txt:
+            return txt
+        item = self.app_list.currentItem()
+        return item.text().strip() if item else ""
+
+
+class ContaineroidWindow(QtWidgets.QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Containeroid — System & Domain Settings (dom0)")
+        self.resize(1060, 700)
+        self.setMinimumSize(780, 520)
+
+        self.current_kind = "overview"
+        self.current_name = ""
+        self.last_snap = None
+
+        root = QtWidgets.QWidget()
+        self.setCentralWidget(root)
+        main_layout = QtWidgets.QHBoxLayout(root)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
+
+        # --- LEFT SIDEBAR ---
+        sidebar = QtWidgets.QWidget()
+        sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(265)
+        sb_layout = QtWidgets.QVBoxLayout(sidebar)
+        sb_layout.setContentsMargins(8, 10, 8, 10)
+        sb_layout.setSpacing(8)
+
+        self.search_edit = QtWidgets.QLineEdit()
+        self.search_edit.setPlaceholderText("Search domU or templates...")
+        self.search_edit.textChanged.connect(self.populate_sidebar)
+        sb_layout.addWidget(self.search_edit)
+
+        self.nav_list = QtWidgets.QListWidget()
+        self.nav_list.setObjectName("NavList")
+        self.nav_list.currentItemChanged.connect(self.on_nav_changed)
+        sb_layout.addWidget(self.nav_list)
+
+        sb_btns = QtWidgets.QHBoxLayout()
+        new_domu_btn = QtWidgets.QPushButton("+ New domU")
+        new_domu_btn.setObjectName("PrimaryBtn")
+        new_domu_btn.clicked.connect(self.create_domu_flow)
+        new_tpl_btn = QtWidgets.QPushButton("+ Template")
+        new_tpl_btn.clicked.connect(self.create_template_flow)
+        sb_btns.addWidget(new_domu_btn)
+        sb_btns.addWidget(new_tpl_btn)
+        sb_layout.addLayout(sb_btns)
+
+        main_layout.addWidget(sidebar)
+
+        # --- RIGHT CONTENT AREA ---
+        right_panel = QtWidgets.QWidget()
+        right_layout = QtWidgets.QVBoxLayout(right_panel)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(0)
+
+        # Top Bar
+        self.top_bar = QtWidgets.QWidget()
+        self.top_bar.setObjectName("TopBar")
+        self.top_bar.setFixedHeight(52)
+        tb_layout = QtWidgets.QHBoxLayout(self.top_bar)
+        tb_layout.setContentsMargins(18, 8, 18, 8)
+        self.header_title = QtWidgets.QLabel("Overview — dom0")
+        self.header_title.setObjectName("HeaderTitle")
+        self.header_status = QtWidgets.QLabel("")
+        self.header_status.setObjectName("MutedLabel")
+        tb_layout.addWidget(self.header_title)
+        tb_layout.addSpacing(10)
+        tb_layout.addWidget(self.header_status)
+        tb_layout.addStretch()
+
+        self.top_actions_box = QtWidgets.QHBoxLayout()
+        tb_layout.addLayout(self.top_actions_box)
+        right_layout.addWidget(self.top_bar)
+
+        # Scrollable Stack
+        self.scroll = QtWidgets.QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(FrameShape.NoFrame)
+        self.stack = QtWidgets.QStackedWidget()
+        self.stack.setObjectName("ScrollContent")
+        self.scroll.setWidget(self.stack)
+        right_layout.addWidget(self.scroll)
+
+        self.build_overview_page()
+        self.build_domu_page()
+        self.build_template_page()
+
+        # Bottom Bar
+        self.bottom_bar = QtWidgets.QWidget()
+        self.bottom_bar.setObjectName("BottomBar")
+        self.bottom_bar.setFixedHeight(50)
+        self.bb_layout = QtWidgets.QHBoxLayout(self.bottom_bar)
+        self.bb_layout.setContentsMargins(18, 8, 18, 8)
+        right_layout.addWidget(self.bottom_bar)
+
+        main_layout.addWidget(right_panel)
+
+        self.setStyleSheet(BREEZE_DARK_QSS)
+        self.populate_sidebar()
+        self.select_initial_item()
+
+        self.timer = QtCore.QTimer(self)
+        self.timer.timeout.connect(self.periodic_refresh)
+        self.timer.start(2500)
+
+    def build_overview_page(self):
+        page = QtWidgets.QWidget()
+        outer = QtWidgets.QVBoxLayout(page)
+        outer.setContentsMargins(36, 28, 36, 28)
+        outer.setSpacing(16)
+
+        self.ov_summary = QtWidgets.QLabel()
+        self.ov_summary.setWordWrap(True)
+        outer.addWidget(self.ov_summary)
+        outer.addWidget(make_divider())
+
+        form = QtWidgets.QFormLayout()
+        form.setLabelAlignment(Align.AlignRight | Align.AlignVCenter)
+        form.setSpacing(12)
+
+        clip_row = QtWidgets.QHBoxLayout()
+        for lbl, op in [
+            ("Copy Active Window", "copy"),
+            ("Paste to Active Window", "paste"),
+            ("Clear dom0 Buffer", "clear"),
+        ]:
+            b = QtWidgets.QPushButton(lbl)
+            b.clicked.connect(lambda _, o=op: subprocess.Popen(["containeroid-clipd", o]))
+            clip_row.addWidget(b)
+        clip_row.addStretch()
+        form.addRow("dom0 Mediated Clipboard:", clip_row)
+
+        xfer_row = QtWidgets.QHBoxLayout()
+        send_btn = QtWidgets.QPushButton("Send File (dom0 -> domU)...")
+        send_btn.clicked.connect(self.send_file_dialog)
+        restore_btn = QtWidgets.QPushButton("Restore Encrypted Backup...")
+        restore_btn.clicked.connect(self.restore_backup_dialog)
+        xfer_row.addWidget(send_btn)
+        xfer_row.addWidget(restore_btn)
+        xfer_row.addStretch()
+        form.addRow("File & Backup Tools:", xfer_row)
+
+        info_lbl = QtWidgets.QLabel(
+            "• Each launched window opens in an isolated domU container (xephyr-separate) with Openbox + auto-resize.\n"
+            "• Templates are persistent: packages installed via Synaptic or Terminal stay permanently.\n"
+            "• Audio (PipeWire/PulseAudio) is enabled by default; Firefox & Chromium run with 2GB /dev/shm & codecs."
+        )
+        info_lbl.setObjectName("MutedLabel")
+        info_lbl.setWordWrap(True)
+        form.addRow("Architecture:", info_lbl)
+
+        outer.addLayout(form)
+        outer.addStretch()
+        self.stack.addWidget(page)
+
+    def build_domu_page(self):
+        page = QtWidgets.QWidget()
+        outer = QtWidgets.QHBoxLayout(page)
+        outer.setContentsMargins(24, 24, 24, 24)
+        outer.addStretch(1)
+
+        center = QtWidgets.QWidget()
+        center.setMaximumWidth(680)
+        center.setMinimumWidth(520)
+        form = QtWidgets.QFormLayout(center)
+        form.setLabelAlignment(Align.AlignRight | Align.AlignVCenter)
+        form.setSpacing(11)
+
+        self.f_tpl = QtWidgets.QComboBox()
+        self.f_color = QtWidgets.QComboBox()
+        for c, hx in COLOR_HEX.items():
+            self.f_color.addItem(color_dot_icon(hx), c)
+        self.f_guimode = QtWidgets.QComboBox()
+        self.f_guimode.addItems(["xephyr-separate", "xephyr", "xpra"])
+
+        form.addRow("Template:", self.f_tpl)
+        form.addRow("Trust Color Label:", self.f_color)
+        form.addRow("Window Mode:", self.f_guimode)
+        form.addRow(make_divider())
+
+        self.f_netvm = QtWidgets.QComboBox()
+        self.f_netvm.setEditable(True)
+        self.f_netvm.addItems(["nat", "none", "dom0", "sys-firewall", "sys-vpn", "sys-tor"])
+        self.f_clip = QtWidgets.QComboBox()
+        self.f_clip.addItems(["mediated", "shared", "disabled"])
+        self.f_hostsys = QtWidgets.QCheckBox("Allow dom0 filesystem (/mnt/dom0), IPC & udev access")
+        self.f_dvm = QtWidgets.QCheckBox("Enable DVMTemplateMixin (stateless self-destructing disposables)")
+
+        form.addRow("Internet / NetVM:", self.f_netvm)
+        form.addRow("Clipboard Sharing:", self.f_clip)
+        form.addRow("dom0 System Access:", self.f_hostsys)
+        form.addRow("Disposable Template:", self.f_dvm)
+        form.addRow(make_divider())
+
+        self.f_audio = QtWidgets.QCheckBox("PipeWire / PulseAudio Mic & Speakers (enabled by default)")
+        self.f_gpu = QtWidgets.QCheckBox("GPU Hardware Acceleration (/dev/dri)")
+        self.f_cam = QtWidgets.QCheckBox("Webcam (/dev/video*)")
+        self.f_ctap = QtWidgets.QCheckBox("FIDO2 / U2F CTAP Security Key Proxy (pcscd)")
+        self.f_usb = QtWidgets.QLineEdit()
+        self.f_usb.setPlaceholderText("e.g. /dev/bus/usb/001/002")
+        self.f_blk = QtWidgets.QLineEdit()
+        self.f_blk.setPlaceholderText("e.g. /dev/sdb1")
+        self.f_gpg = QtWidgets.QLineEdit()
+        self.f_gpg.setPlaceholderText("Offline GPG vault domU name (optional)")
+
+        form.addRow("Audio:", self.f_audio)
+        form.addRow("GPU:", self.f_gpu)
+        form.addRow("Camera:", self.f_cam)
+        form.addRow("CTAP / FIDO2:", self.f_ctap)
+        form.addRow("USB Device Nodes:", self.f_usb)
+        form.addRow("Block Device Nodes:", self.f_blk)
+        form.addRow("Split GPG Vault:", self.f_gpg)
+        form.addRow(make_divider())
+
+        ram_row = QtWidgets.QHBoxLayout()
+        self.f_ram_slider = QtWidgets.QSlider(Orient.Horizontal)
+        self.f_ram_slider.setRange(256, 16384)
+        self.f_ram_slider.setSingleStep(256)
+        self.f_ram_spin = QtWidgets.QSpinBox()
+        self.f_ram_spin.setRange(256, 32768)
+        self.f_ram_spin.setSingleStep(256)
+        self.f_ram_spin.setSuffix(" MB")
+        self.f_ram_slider.valueChanged.connect(self.f_ram_spin.setValue)
+        self.f_ram_spin.valueChanged.connect(self.f_ram_slider.setValue)
+        ram_row.addWidget(self.f_ram_slider)
+        ram_row.addWidget(self.f_ram_spin)
+
+        cpu_row = QtWidgets.QHBoxLayout()
+        self.f_cpu_slider = QtWidgets.QSlider(Orient.Horizontal)
+        self.f_cpu_slider.setRange(1, 16)
+        self.f_cpu_spin = QtWidgets.QSpinBox()
+        self.f_cpu_spin.setRange(1, 32)
+        self.f_cpu_spin.setSuffix(" vCPU")
+        self.f_cpu_slider.valueChanged.connect(self.f_cpu_spin.setValue)
+        self.f_cpu_spin.valueChanged.connect(self.f_cpu_slider.setValue)
+        cpu_row.addWidget(self.f_cpu_slider)
+        cpu_row.addWidget(self.f_cpu_spin)
+
+        self.f_auto = QtWidgets.QCheckBox("Autostart domU on dom0 login")
+
+        form.addRow("Memory Limit:", ram_row)
+        form.addRow("CPU Quota:", cpu_row)
+        form.addRow("Autostart:", self.f_auto)
+        form.addRow(make_divider())
+
+        self.f_fw = QtWidgets.QPlainTextEdit()
+        self.f_fw.setFixedHeight(85)
+        self.f_feat = QtWidgets.QPlainTextEdit()
+        self.f_feat.setFixedHeight(75)
+        form.addRow("External Firewall (nft):", self.f_fw)
+        form.addRow("Key-Value Features:", self.f_feat)
+
+        outer.addWidget(center)
+        outer.addStretch(1)
+        self.stack.addWidget(page)
+
+    def build_template_page(self):
+        page = QtWidgets.QWidget()
+        outer = QtWidgets.QHBoxLayout(page)
+        outer.setContentsMargins(24, 24, 24, 24)
+        outer.addStretch(1)
+
+        center = QtWidgets.QWidget()
+        center.setMaximumWidth(640)
+        center.setMinimumWidth(480)
+        v = QtWidgets.QVBoxLayout(center)
+        v.setSpacing(14)
+
+        self.tpl_info_lbl = QtWidgets.QLabel()
+        self.tpl_info_lbl.setWordWrap(True)
+        v.addWidget(self.tpl_info_lbl)
+        v.addWidget(make_divider())
+
+        btns = QtWidgets.QHBoxLayout()
+        b_syn = QtWidgets.QPushButton("Open Synaptic (Install Packages)")
+        b_syn.setObjectName("PrimaryBtn")
+        b_syn.clicked.connect(lambda: self.tpl_action("synaptic"))
+        b_term = QtWidgets.QPushButton("Open Terminal (xterm)")
+        b_term.clicked.connect(lambda: self.tpl_action("xterm"))
+        b_upd = QtWidgets.QPushButton("Update All Packages")
+        b_upd.clicked.connect(lambda: self.tpl_action("update"))
+        b_sync = QtWidgets.QPushButton("Stop && Sync to domUs")
+        b_sync.clicked.connect(lambda: self.tpl_action("stop"))
+        btns.addWidget(b_syn)
+        btns.addWidget(b_term)
+        btns.addWidget(b_upd)
+        btns.addWidget(b_sync)
+        v.addLayout(btns)
+
+        self.tpl_deps_lbl = QtWidgets.QLabel()
+        self.tpl_deps_lbl.setObjectName("MutedLabel")
+        self.tpl_deps_lbl.setWordWrap(True)
+        v.addWidget(self.tpl_deps_lbl)
+        v.addStretch()
+
+        outer.addWidget(center)
+        outer.addStretch(1)
+        self.stack.addWidget(page)
+
+    def add_header_item(self, title):
+        item = QtWidgets.QListWidgetItem(title)
+        item.setFlags(getattr(Qt, "ItemFlag", Qt).NoItemFlags)
+        f = item.font()
+        f.setBold(True)
+        f.setPointSize(9)
+        item.setFont(f)
+        item.setForeground(QtGui.QColor("#9da5ab"))
+        self.nav_list.addItem(item)
+
+    def populate_sidebar(self):
+        filt = self.search_edit.text().strip().lower()
+        prev_key = (self.current_kind, self.current_name)
+        domu_counts, running_tpls = get_running_counts()
+
+        self.nav_list.blockSignals(True)
+        self.nav_list.clear()
+
+        ov = QtWidgets.QListWidgetItem("Quick Settings & Overview (dom0)")
+        ov.setData(Role.UserRole, ("overview", ""))
+        self.nav_list.addItem(ov)
+
+        domus = read_domus()
+        self.add_header_item("domU Containers")
+        for name, meta in domus:
+            if filt and filt not in name.lower():
+                continue
+            cnt = domu_counts.get(name, 0)
+            suffix = f" ({cnt} running)" if cnt > 0 else ""
+            item = QtWidgets.QListWidgetItem(f"{name}{suffix}")
+            item.setIcon(color_dot_icon(COLOR_HEX.get(meta.get("COLOR", "blue"), "#1c71d8")))
+            item.setData(Role.UserRole, ("domu", name))
+            self.nav_list.addItem(item)
+
+        tpls = list_templates()
+        self.add_header_item("Persistent Templates")
+        for t in tpls:
+            if filt and filt not in t.lower():
+                continue
+            suffix = " (running)" if t in running_tpls else ""
+            item = QtWidgets.QListWidgetItem(f"tpl:{t}{suffix}")
+            item.setIcon(color_dot_icon("#9141ac"))
+            item.setData(Role.UserRole, ("template", t))
+            self.nav_list.addItem(item)
+
+        # Restore selection
+        for i in range(self.nav_list.count()):
+            it = self.nav_list.item(i)
+            if it.data(Role.UserRole) == prev_key:
+                self.nav_list.setCurrentRow(i)
+                break
+        self.nav_list.blockSignals(False)
+
+    def select_initial_item(self):
+        for i in range(self.nav_list.count()):
+            it = self.nav_list.item(i)
+            if it.data(Role.UserRole) is not None:
+                self.nav_list.setCurrentRow(i)
+                break
+
+    def clear_layout(self, layout):
+        while layout.count():
+            child = layout.takeAt(0)
+            if child.widget():
+                child.widget().deleteLater()
+
+    def on_nav_changed(self, curr, _prev=None):
+        if not curr:
+            return
+        data = curr.data(Role.UserRole)
+        if not data:
+            return
+        self.current_kind, self.current_name = data
+        self.render_current_view()
+
+    def render_current_view(self):
+        self.clear_layout(self.top_actions_box)
+        self.clear_layout(self.bb_layout)
+        domu_counts, running_tpls = get_running_counts()
+
+        if self.current_kind == "overview":
+            self.stack.setCurrentIndex(0)
+            self.header_title.setText("Quick Settings & Overview — dom0")
+            domus = read_domus()
+            tpls = list_templates()
+            active_wins = sum(domu_counts.values())
+            self.header_status.setText(f"{len(domus)} domUs · {active_wins} active container windows")
+            self.ov_summary.setText(
+                f"<b>Host Domain:</b> dom0<br>"
+                f"<b>Configured domU Containers:</b> {len(domus)} ({active_wins} active window containers)<br>"
+                f"<b>Persistent Templates:</b> {len(tpls)} ({', '.join(tpls) if tpls else 'none'})"
+            )
+            b_ref = QtWidgets.QPushButton("Refresh")
+            b_ref.clicked.connect(lambda: self.populate_sidebar())
+            self.bb_layout.addStretch()
+            self.bb_layout.addWidget(b_ref)
+
+        elif self.current_kind == "domu":
+            name = self.current_name
+            conf_path = CONTAINERS_DIR / name / "container.conf"
+            if not conf_path.is_file():
+                self.current_kind = "overview"
+                self.render_current_view()
+                return
+            self.stack.setCurrentIndex(1)
+            cnt = domu_counts.get(name, 0)
+            self.header_title.setText(f"domU: {name}")
+            self.header_status.setText(f"● running ({cnt} container window(s))" if cnt > 0 else "○ stopped")
+
+            # Top action buttons
+            for lbl, fn, obj in [
+                ("Launch App", self.launch_app_dialog, "PrimaryBtn"),
+                ("Terminal", lambda: spawn_cli(["run", name, "xterm"]), ""),
+                ("Firefox", lambda: spawn_cli(["run", name, "firefox"]), ""),
+                ("Chromium", lambda: spawn_cli(["run", name, "chromium"]), ""),
+                ("Stop All" if cnt > 0 else "Start",
+                 (lambda: self.exec_and_refresh(["stop", name])) if cnt > 0 else (lambda: self.exec_and_refresh(["start", name])),
+                 ""),
+                ("Remove", self.remove_current_domu, "DangerBtn"),
+            ]:
+                btn = QtWidgets.QPushButton(lbl)
+                if obj:
+                    btn.setObjectName(obj)
+                btn.clicked.connect(fn)
+                self.top_actions_box.addWidget(btn)
+
+            self.load_domu_form(name)
+
+            # Bottom action bar
+            for lbl, fn in [
+                ("Backup", lambda: self.exec_and_refresh(["backup", name], info="Encrypted backup created.")),
+                ("Send File", lambda: self.send_file_dialog(preselect=name)),
+                ("Disposable", lambda: spawn_cli(["disp", name, "xterm"])),
+                ("Sync Menu", lambda: self.exec_and_refresh(["sync-apps", name], info="Desktop menu synced.")),
+            ]:
+                b = QtWidgets.QPushButton(lbl)
+                b.clicked.connect(fn)
+                self.bb_layout.addWidget(b)
+            self.bb_layout.addStretch()
+
+            b_reset = QtWidgets.QPushButton("Reset")
+            b_reset.clicked.connect(lambda: self.load_domu_form(name))
+            b_apply = QtWidgets.QPushButton("Apply")
+            b_apply.setObjectName("PrimaryBtn")
+            b_apply.clicked.connect(lambda: self.save_domu_form(name))
+            self.bb_layout.addWidget(b_reset)
+            self.bb_layout.addWidget(b_apply)
+
+        elif self.current_kind == "template":
+            tpl = self.current_name
+            self.stack.setCurrentIndex(2)
+            running = tpl in running_tpls
+            self.header_title.setText(f"Persistent Template: {tpl}")
+            self.header_status.setText("● running" if running else "○ stopped")
+
+            b_rem = QtWidgets.QPushButton("Remove Template")
+            b_rem.setObjectName("DangerBtn")
+            b_rem.clicked.connect(self.remove_current_template)
+            self.top_actions_box.addWidget(b_rem)
+
+            self.tpl_info_lbl.setText(
+                f"<b>Persistent TemplateVM:</b> <code>coid-tpl-{tpl}</code><br><br>"
+                f"Packages installed inside this template (via Synaptic, apt/dnf/pacman, or terminal) "
+                f"<b>persist permanently</b> and are automatically synced to all dependent domUs on boot."
+            )
+            deps = [n for n, m in read_domus() if m.get("TEMPLATE") == tpl]
+            self.tpl_deps_lbl.setText(f"Dependent domU containers: {', '.join(deps) if deps else 'none'}")
+
+    def load_domu_form(self, name):
+        cdir = CONTAINERS_DIR / name
+        meta = {}
+        for line in (cdir / "container.conf").read_text(errors="ignore").splitlines():
+            if "=" in line and not line.strip().startswith("#"):
+                k, v = line.split("=", 1)
+                meta[k.strip()] = v.strip().strip('"').strip("'")
+
+        self.f_tpl.clear()
+        tpls = list_templates()
+        cur_tpl = meta.get("TEMPLATE", "debian")
+        if cur_tpl not in tpls:
+            tpls.append(cur_tpl)
+        self.f_tpl.addItems(tpls)
+        self.f_tpl.setCurrentText(cur_tpl)
+
+        self.f_color.setCurrentText(meta.get("COLOR", "blue"))
+        self.f_guimode.setCurrentText(meta.get("GUI_MODE", "xephyr-separate"))
+        self.f_netvm.setCurrentText(meta.get("NETVM", "nat"))
+        self.f_clip.setCurrentText(meta.get("CLIPBOARD_MODE", "mediated"))
+        self.f_hostsys.setChecked(meta.get("HOST_SYSTEM", "false") == "true")
+        self.f_dvm.setChecked(meta.get("DVM_TEMPLATE", "false") == "true")
+
+        self.f_audio.setChecked(meta.get("DEV_AUDIO", "true") == "true")
+        self.f_gpu.setChecked(meta.get("DEV_GPU", "false") == "true")
+        self.f_cam.setChecked(meta.get("DEV_CAMERA", "false") == "true")
+        self.f_ctap.setChecked(meta.get("CTAP_PROXY", "false") == "true")
+        self.f_usb.setText(meta.get("DEV_USB", ""))
+        self.f_blk.setText(meta.get("DEV_BLOCK", ""))
+        self.f_gpg.setText(meta.get("SPLIT_GPG_VAULT", ""))
+
+        try:
+            self.f_ram_spin.setValue(int(meta.get("MEMORY_MB", "2048")))
+        except ValueError:
+            self.f_ram_spin.setValue(2048)
+        try:
+            self.f_cpu_spin.setValue(int(meta.get("CPUS", "2")))
+        except ValueError:
+            self.f_cpu_spin.setValue(2)
+        self.f_auto.setChecked(meta.get("AUTOSTART", "false") == "true")
+
+        fw_file = cdir / "firewall.rules"
+        self.f_fw.setPlainText(fw_file.read_text(errors="ignore") if fw_file.exists() else "")
+        feat_file = cdir / "features.conf"
+        self.f_feat.setPlainText(feat_file.read_text(errors="ignore") if feat_file.exists() else "")
+
+    def save_domu_form(self, name):
+        updates = {
+            "TEMPLATE": self.f_tpl.currentText(),
+            "COLOR": self.f_color.currentText(),
+            "GUI_MODE": self.f_guimode.currentText(),
+            "NETVM": self.f_netvm.currentText().strip() or "nat",
+            "CLIPBOARD_MODE": self.f_clip.currentText(),
+            "HOST_SYSTEM": "true" if self.f_hostsys.isChecked() else "false",
+            "DVM_TEMPLATE": "true" if self.f_dvm.isChecked() else "false",
+            "DEV_AUDIO": "true" if self.f_audio.isChecked() else "false",
+            "DEV_GPU": "true" if self.f_gpu.isChecked() else "false",
+            "DEV_CAMERA": "true" if self.f_cam.isChecked() else "false",
+            "CTAP_PROXY": "true" if self.f_ctap.isChecked() else "false",
+            "DEV_USB": self.f_usb.text().strip(),
+            "DEV_BLOCK": self.f_blk.text().strip(),
+            "SPLIT_GPG_VAULT": self.f_gpg.text().strip(),
+            "MEMORY_MB": str(self.f_ram_spin.value()),
+            "CPUS": str(self.f_cpu_spin.value()),
+            "AUTOSTART": "true" if self.f_auto.isChecked() else "false",
+        }
+        try:
+            for k, v in updates.items():
+                run_cli(["set", name, k, v])
+            cdir = CONTAINERS_DIR / name
+            (cdir / "firewall.rules").write_text(self.f_fw.toPlainText())
+            (cdir / "features.conf").write_text(self.f_feat.toPlainText())
+            subprocess.run(["containeroid-firewall", "apply", name], stderr=subprocess.DEVNULL)
+            self.populate_sidebar()
+            QtWidgets.QMessageBox.information(self, "Applied", f"Saved settings for domU '{name}'.")
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(self, "Error", str(e))
+
+    def exec_and_refresh(self, args, info=None):
+        try:
+            run_cli(args)
+            self.populate_sidebar()
+            self.render_current_view()
+            if info:
+                QtWidgets.QMessageBox.information(self, "Containeroid", info)
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(self, "Error", str(e))
+
+    def create_domu_flow(self):
+        tpls = list_templates()
+        dlg = NewDomUDialog(tpls, self)
+        if dlg.exec() != DlgCode.Accepted:
+            return
+        name = dlg.name_edit.text().strip()
+        if not name:
+            return
+        tpl = dlg.tpl_combo.currentText()
+        if tpl == "debian (auto-create)":
+            tpl = "debian"
+            QtWidgets.QApplication.setOverrideCursor(getattr(Qt, "CursorShape", Qt).WaitCursor)
+            try:
+                run_cli(["template-create", "debian"])
+            except Exception as e:
+                QtWidgets.QApplication.restoreOverrideCursor()
+                QtWidgets.QMessageBox.critical(self, "Template Error", str(e))
+                return
+            QtWidgets.QApplication.restoreOverrideCursor()
+
+        try:
+            run_cli([
+                "create",
+                name,
+                tpl,
+                dlg.color_combo.currentText(),
+                dlg.net_combo.currentText(),
+                "true" if dlg.dom0_chk.isChecked() else "false",
+                dlg.clip_combo.currentText(),
+                dlg.gui_combo.currentText(),
+            ])
+            self.current_kind, self.current_name = "domu", name
+            self.populate_sidebar()
+            self.render_current_view()
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(self, "Create Failed", str(e))
+
+    def create_template_flow(self):
+        tpl, ok = QtWidgets.QInputDialog.getText(self, "New Persistent Template", "Template Name (e.g. debian, fedora):")
+        if not ok or not tpl.strip():
+            return
+        img, ok2 = QtWidgets.QInputDialog.getText(
+            self, "Base OCI Image", "Base Image:", text="docker.io/library/debian:bookworm"
+        )
+        if not ok2:
+            return
+        QtWidgets.QApplication.setOverrideCursor(getattr(Qt, "CursorShape", Qt).WaitCursor)
+        try:
+            run_cli(["template-create", tpl.strip(), img.strip() or "docker.io/library/debian:bookworm"])
+            self.current_kind, self.current_name = "template", tpl.strip()
+            self.populate_sidebar()
+            self.render_current_view()
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(self, "Template Error", str(e))
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+
+    def remove_current_domu(self):
+        name = self.current_name
+        res = QtWidgets.QMessageBox.question(
+            self, "Confirm Removal",
+            f"Permanently delete domU '{name}' and its private /home & /usr/local storage?",
+            MsgBtn.Yes | MsgBtn.No,
+        )
+        if res == MsgBtn.Yes:
+            self.current_kind, self.current_name = "overview", ""
+            self.exec_and_refresh(["remove", name])
+
+    def remove_current_template(self):
+        tpl = self.current_name
+        res = QtWidgets.QMessageBox.question(
+            self, "Confirm Removal",
+            f"Permanently delete persistent template '{tpl}'?",
+            MsgBtn.Yes | MsgBtn.No,
+        )
+        if res == MsgBtn.Yes:
+            self.current_kind, self.current_name = "overview", ""
+            self.exec_and_refresh(["template-remove", tpl])
+
+    def launch_app_dialog(self):
+        name = self.current_name
+        try:
+            apps = [x.strip() for x in run_cli(["list-apps", name], check=False).splitlines() if x.strip()]
+        except Exception:
+            apps = ["firefox", "chromium", "synaptic", "xterm", "bash"]
+        dlg = LaunchAppDialog(name, apps, self)
+        if dlg.exec() != DlgCode.Accepted:
+            return
+        cmd = dlg.selected_command()
+        if not cmd:
+            return
+        parts = cmd.split()
+        if dlg.disp_chk.isChecked():
+            spawn_cli(["disp", name] + parts)
+        else:
+            spawn_cli(["run", name] + parts)
+
+    def tpl_action(self, op):
+        tpl = self.current_name
+        if op in ("synaptic", "xterm"):
+            spawn_cli(["template-run", tpl, op])
+        elif op == "stop":
+            self.exec_and_refresh(["template-stop", tpl], info=f"Template '{tpl}' stopped & synced to domUs.")
+        elif op == "update":
+            QtWidgets.QApplication.setOverrideCursor(getattr(Qt, "CursorShape", Qt).WaitCursor)
+            try:
+                run_cli(["template-update", tpl])
+                QtWidgets.QMessageBox.information(self, "Updated", f"Template '{tpl}' updated & synced.")
+            except Exception as e:
+                QtWidgets.QMessageBox.critical(self, "Update Error", str(e))
+            finally:
+                QtWidgets.QApplication.restoreOverrideCursor()
+
+    def send_file_dialog(self, preselect=None):
+        fpath, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Select File on dom0 to Send")
+        if not fpath:
+            return
+        target = preselect
+        if not target:
+            names = [n for n, _ in read_domus()]
+            if not names:
+                return
+            target, ok = QtWidgets.QInputDialog.getItem(self, "Destination domU", "Send to domU:", names, 0, False)
+            if not ok:
+                return
+        self.exec_and_refresh(["send-file", fpath, target, "dom0"], info=f"Sent to domU:{target} ~/ContaineroidIncoming/dom0/")
+
+    def restore_backup_dialog(self):
+        fpath, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Select Encrypted Backup (.tar.gz.gpg)")
+        if not fpath:
+            return
+        self.exec_and_refresh(["restore", fpath], info="Backup restored.")
+
+    def periodic_refresh(self):
+        domu_counts, running_tpls = get_running_counts()
+        snap = (tuple(sorted(domu_counts.items())), tuple(sorted(running_tpls)))
+        if snap != self.last_snap:
+            self.last_snap = snap
+            self.populate_sidebar()
+            if self.current_kind == "domu":
+                cnt = domu_counts.get(self.current_name, 0)
+                self.header_status.setText(f"● running ({cnt} container window(s))" if cnt > 0 else "○ stopped")
+            elif self.current_kind == "template":
+                self.header_status.setText("● running" if self.current_name in running_tpls else "○ stopped")
+
+
+if __name__ == "__main__":
+    app = QtWidgets.QApplication(sys.argv)
+    win = ContaineroidWindow()
+    win.show()
+    getattr(app, "exec", getattr(app, "exec_", None))()
+EOF_GUI
+
+# --- 6. Install Notification Bar / Taskbar Tray Item (dom0): containeroid-tray ---
+cat > "$BIN_DIR/containeroid-tray" <<'EOF_TRAY'
+#!/usr/bin/env python3
+import os
+import re
+import signal
+import subprocess
+from pathlib import Path
+
+os.environ["PATH"] = f"{Path.home() / '.local' / 'bin'}:{os.environ.get('PATH', '')}"
+
+try:
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, GLib
+except Exception:
+    raise SystemExit(0)
+
+AppIndicator = None
+for mod_name in ("AyatanaAppIndicator3", "AppIndicator3"):
+    try:
+        gi.require_version(mod_name, "0.1")
+        AppIndicator = __import__(f"gi.repository.{mod_name}", fromlist=[mod_name])
+        break
+    except (ValueError, ImportError):
+        continue
+
+DATA_DIR = Path(os.environ.get("CONTAINEROID_DATA", str(Path.home() / ".local" / "share" / "containeroid")))
+CONTAINERS_DIR = DATA_DIR / "containers"
+
+COLOR_BADGES = {
+    "red": "🔴",
+    "orange": "🟠",
+    "yellow": "🟡",
+    "green": "🟢",
+    "blue": "🔵",
+    "purple": "🟣",
+    "gray": "⚪",
+    "black": "⚫",
+}
+
+
+def spawn(cmd):
+    subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def get_running_set():
+    try:
+        out = subprocess.check_output(
+            ["podman", "ps", "--filter", "name=^coid-", "--format", "{{.Names}}"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        running_domus = {}
+        running_tpls = set()
+        for line in out.splitlines():
+            name = line.strip()
+            if name.startswith("coid-tpl-"):
+                running_tpls.add(name[9:])
+            elif name.startswith("coid-"):
+                rest = name[5:]
+                m = re.match(r"^(.+)-w\d+-\d+$", rest)
+                base = m.group(1) if m else rest
+                running_domus[base] = running_domus.get(base, 0) + 1
+        return running_domus, running_tpls
+    except Exception:
+        return {}, set()
+
+
+def read_templates(running_tpls):
+    try:
+        out = subprocess.check_output(
+            ["containeroid", "template-list"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        return [{"name": line.strip(), "running": line.strip() in running_tpls} for line in out.splitlines() if line.strip()]
+    except Exception:
+        return []
+
+
+def read_containers(running_domus):
+    items = []
+    if not CONTAINERS_DIR.exists():
+        return items
+    for cdir in sorted(CONTAINERS_DIR.iterdir()):
+        conf = cdir / "container.conf"
+        if not conf.is_file():
+            continue
+        meta = {}
+        for line in conf.read_text(errors="ignore").splitlines():
+            if "=" in line and not line.strip().startswith("#"):
+                k, v = line.split("=", 1)
+                meta[k.strip()] = v.strip().strip('"').strip("'")
+        name = cdir.name
+        items.append({
+            "name": name,
+            "count": running_domus.get(name, 0),
+            "color": meta.get("COLOR", "blue"),
+            "template": meta.get("TEMPLATE", "debian"),
+            "netvm": meta.get("NETVM", "nat"),
+            "dvm": meta.get("DVM_TEMPLATE", "false") == "true",
+        })
+    return items
+
+
+class ContaineroidTray:
+    def __init__(self):
+        self.last_snapshot = None
+        self.menu = Gtk.Menu()
+        self.indicator = None
+        self.status_icon = None
+
+        if AppIndicator is not None:
+            self.indicator = AppIndicator.Indicator.new(
+                "containeroid-tray",
+                "utilities-terminal",
+                AppIndicator.IndicatorCategory.SYSTEM_SERVICES,
+            )
+            self.indicator.set_status(AppIndicator.IndicatorStatus.ACTIVE)
+            self.indicator.set_title("Containeroid (dom0)")
+            self.indicator.set_menu(self.menu)
+        else:
+            self.status_icon = Gtk.StatusIcon()
+            self.status_icon.set_from_icon_name("utilities-terminal")
+            self.status_icon.set_tooltip_text("Containeroid (dom0): domU Manager")
+            self.status_icon.connect("popup-menu", self.on_status_popup)
+            self.status_icon.connect("activate", lambda *_: spawn(["containeroid-gui"]))
+
+        self.refresh(force=True)
+        GLib.timeout_add_seconds(3, self.refresh)
+
+    def on_status_popup(self, icon, button, time):
+        self.menu.popup(None, None, Gtk.StatusIcon.position_menu, icon, button, time)
+
+    def build_menu(self, containers, templates):
+        for child in self.menu.get_children():
+            self.menu.remove(child)
+
+        running_wins = sum(c["count"] for c in containers)
+        if self.indicator is not None:
+            self.indicator.set_label(f" domU:{running_wins}" if running_wins > 0 else " dom0", "")
+        elif self.status_icon is not None:
+            self.status_icon.set_tooltip_text(f"Containeroid (dom0): {running_wins} window(s) running")
+
+        hdr = Gtk.MenuItem(label="Open Control Center (Qt · dom0)")
+        hdr.connect("activate", lambda *_: spawn(["containeroid-gui"]))
+        self.menu.append(hdr)
+        self.menu.append(Gtk.SeparatorMenuItem())
+
+        if not containers:
+            empty = Gtk.MenuItem(label="(No domU containers yet)")
+            empty.set_sensitive(False)
+            self.menu.append(empty)
+        else:
+            for c in containers:
+                badge = COLOR_BADGES.get(c["color"], "🔵")
+                state_str = f"{c['count']} active" if c["count"] > 0 else "stopped"
+                top_item = Gtk.MenuItem(label=f"{badge} domU:{c['name']} ({state_str} · {c['netvm']})")
+                sub = Gtk.Menu()
+
+                for app_label, app_cmd in [
+                    ("Launch Terminal (xterm)", ["containeroid", "run", c["name"], "xterm"]),
+                    ("Launch Firefox", ["containeroid", "run", c["name"], "firefox"]),
+                    ("Launch Chromium", ["containeroid", "run", c["name"], "chromium"]),
+                    ("Launch Synaptic", ["containeroid", "run", c["name"], "synaptic"]),
+                ]:
+                    mi = Gtk.MenuItem(label=app_label)
+                    mi.connect("activate", lambda _, cmd=app_cmd: spawn(cmd))
+                    sub.append(mi)
+
+                sub.append(Gtk.SeparatorMenuItem())
+
+                if c["count"] > 0:
+                    st = Gtk.MenuItem(label="Stop All Windows (Reset Volatile Root)")
+                    st.connect("activate", lambda _, n=c["name"]: spawn(["containeroid", "stop", n]))
+                else:
+                    st = Gtk.MenuItem(label="Start domU")
+                    st.connect("activate", lambda _, n=c["name"]: spawn(["containeroid", "start", n]))
+                sub.append(st)
+
+                if c["dvm"]:
+                    dv = Gtk.MenuItem(label="Launch Disposable domU (xterm)")
+                    dv.connect("activate", lambda _, n=c["name"]: spawn(["containeroid", "disp", n, "xterm"]))
+                    sub.append(dv)
+
+                top_item.set_submenu(sub)
+                self.menu.append(top_item)
+
+        if templates:
+            self.menu.append(Gtk.SeparatorMenuItem())
+            for t in templates:
+                tstate = "running" if t["running"] else "stopped"
+                t_item = Gtk.MenuItem(label=f"📦 tpl:{t['name']} ({tstate} · persistent)")
+                tsub = Gtk.Menu()
+
+                for lbl, cmd in [
+                    ("Install Packages (Synaptic)", ["containeroid", "template-run", t["name"], "synaptic"]),
+                    ("Open Template Terminal (xterm)", ["containeroid", "template-run", t["name"], "xterm"]),
+                ]:
+                    ti = Gtk.MenuItem(label=lbl)
+                    ti.connect("activate", lambda _, cmd=cmd: spawn(cmd))
+                    tsub.append(ti)
+
+                tsub.append(Gtk.SeparatorMenuItem())
+                sync_item = Gtk.MenuItem(label="Stop and Sync Template to domUs")
+                sync_item.connect("activate", lambda _, n=t["name"]: spawn(["containeroid", "template-stop", n]))
+                tsub.append(sync_item)
+
+                t_item.set_submenu(tsub)
+                self.menu.append(t_item)
+
+        self.menu.append(Gtk.SeparatorMenuItem())
+
+        clip_item = Gtk.MenuItem(label="dom0 Mediated Clipboard")
+        clip_sub = Gtk.Menu()
+        for lbl, op in [
+            ("Copy Active Window (dom0/domU) -> Secure Buffer", "copy"),
+            ("Paste Secure Buffer -> Active Window", "paste"),
+            ("Clear Secure Buffer", "clear"),
+        ]:
+            ci = Gtk.MenuItem(label=lbl)
+            ci.connect("activate", lambda _, o=op: spawn(["containeroid-clipd", o]))
+            clip_sub.append(ci)
+        clip_item.set_submenu(clip_sub)
+        self.menu.append(clip_item)
+
+        ref = Gtk.MenuItem(label="Refresh")
+        ref.connect("activate", lambda *_: self.refresh(force=True))
+        self.menu.append(ref)
+
+        quit_item = Gtk.MenuItem(label="Quit Tray")
+        quit_item.connect("activate", lambda *_: Gtk.main_quit())
+        self.menu.append(quit_item)
+
+        self.menu.show_all()
+
+    def refresh(self, force=False):
+        running_domus, running_tpls = get_running_set()
+        containers = read_containers(running_domus)
+        templates = read_templates(running_tpls)
+        snap = (
+            tuple((c["name"], c["count"], c["color"], c["netvm"], c["dvm"]) for c in containers),
+            tuple((t["name"], t["running"]) for t in templates),
+        )
+        if force or snap != self.last_snapshot:
+            self.last_snapshot = snap
+            self.build_menu(containers, templates)
+        return True
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    ContaineroidTray()
+    Gtk.main()
+EOF_TRAY
+
+# --- 7. Set Permissions, Systemd Unit, Desktop Launchers & Autostart ---
+chmod 0755 \
+    "$BIN_DIR/containeroid" \
+    "$BIN_DIR/containeroid-firewall" \
+    "$BIN_DIR/containeroid-clipd" \
+    "$BIN_DIR/containeroid-gui" \
+    "$BIN_DIR/containeroid-tray"
+
+cat > "$SYSTEMD_USER_DIR/containeroid@.service" <<'EOF_SYSTEMD'
+[Unit]
+Description=Containeroid domU AppContainer (%i)
+After=default.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=%h/.local/bin/containeroid start %i
+ExecStop=%h/.local/bin/containeroid stop %i
+
+[Install]
+WantedBy=default.target
+EOF_SYSTEMD
+
+cat > "$APPS_DIR/containeroid-manager.desktop" <<EOF_DESKTOP
+[Desktop Entry]
+Name=Containeroid Manager (dom0)
+Comment=Manage Qubes-style Hardware-Capable domU AppContainers
+Exec=$BIN_DIR/containeroid-gui
+Icon=utilities-terminal
+Terminal=false
+Type=Application
+Categories=System;Security;
+EOF_DESKTOP
+
+cat > "$AUTOSTART_DIR/containeroid-tray.desktop" <<EOF_AUTOSTART
+[Desktop Entry]
+Name=Containeroid Tray (dom0)
+Comment=Taskbar / Notification Bar Manager for domU & Persistent Templates
+Exec=$BIN_DIR/containeroid-tray
+Icon=utilities-terminal
+Terminal=false
+Type=Application
+X-GNOME-Autostart-enabled=true
+EOF_AUTOSTART
+
+systemctl --user daemon-reload >/dev/null 2>&1 || true
+
+if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
+    pkill -f "containeroid-tray" >/dev/null 2>&1 || true
+    nohup "$BIN_DIR/containeroid-tray" >/dev/null 2>&1 &
+fi
+
+echo ""
+echo "[+] Containeroid (Qt Breeze Dark GUI / dom0 / domU) installed!"
+echo "    Binaries  : $BIN_DIR/{containeroid,containeroid-gui,containeroid-tray,containeroid-clipd,containeroid-firewall}"
+echo "    Data Dir  : $DATA_DIR"
+echo "    Launcher  : $APPS_DIR/containeroid-manager.desktop"
+echo "    Autostart : $AUTOSTART_DIR/containeroid-tray.desktop"
+
+if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
+    echo ""
+    echo "[!] Note: '$BIN_DIR' is not in your current PATH."
+    echo "    Add it by running: echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.bashrc && source ~/.bashrc"
+fi
+
+echo ""
+echo "Next steps:"
+echo "  1. If you already have a 'debian' template, update it once so it installs Chromium, FFmpeg/codecs,"
+echo "     Mesa/VA-API drivers, and the updated Openbox session runner:"
+echo "       containeroid template-update debian"
+echo "  2. Launch the Qt GUI: containeroid-gui"
+
+Important One-Time Step for Existing Templates
+
+If you already created a debian template before this update, run:
+
+containeroid template-update debian
+
+and switch any existing domU's Window Mode in the Qt GUI to xephyr-separate (new
+domUs use xephyr-separate automatically).
