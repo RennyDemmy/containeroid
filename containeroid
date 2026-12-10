@@ -1,12 +1,4 @@
-Here is the updated `install-containeroid.sh` enforcing **UEFI Secure Boot** across the entire Containeroid stack:
 
-### Secure Boot Enforcement Added
-1. **Installer Gate (`install-containeroid.sh`)**: Refuses to install if the host (`dom0`) is booted in Legacy BIOS or has UEFI Secure Boot disabled.
-2. **Core CLI & Helpers (`containeroid`, `containeroid-firewall`, `containeroid-clipd`)**: Inspects `/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c` (with fallbacks to legacy `efivars`, `mokutil --sb-state`, and `bootctl status`) on every invocation and **fails closed** if Secure Boot is not enabled.
-3. **Qt GUI (`containeroid-gui`)**: Blocks startup with a Breeze Dark critical dialog explaining why Secure Boot is required if disabled; shows a `Secure Boot: ● Verified Enabled (UEFI)` status in the Overview page when enabled.
-4. **Notification Tray (`containeroid-tray`)**: Refuses to run and sends a desktop notification if Secure Boot is not enabled.
-
-```bash
 #!/usr/bin/env bash
 set -euo pipefail
 
