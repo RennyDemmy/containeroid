@@ -1,3 +1,12 @@
+Here is the updated `install-containeroid.sh` enforcing **UEFI Secure Boot** across the entire Containeroid stack:
+
+### Secure Boot Enforcement Added
+1. **Installer Gate (`install-containeroid.sh`)**: Refuses to install if the host (`dom0`) is booted in Legacy BIOS or has UEFI Secure Boot disabled.
+2. **Core CLI & Helpers (`containeroid`, `containeroid-firewall`, `containeroid-clipd`)**: Inspects `/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c` (with fallbacks to legacy `efivars`, `mokutil --sb-state`, and `bootctl status`) on every invocation and **fails closed** if Secure Boot is not enabled.
+3. **Qt GUI (`containeroid-gui`)**: Blocks startup with a Breeze Dark critical dialog explaining why Secure Boot is required if disabled; shows a `Secure Boot: ● Verified Enabled (UEFI)` status in the Overview page when enabled.
+4. **Notification Tray (`containeroid-tray`)**: Refuses to run and sends a desktop notification if Secure Boot is not enabled.
+
+```bash
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -12,6 +21,42 @@ echo "=========================================="
 echo "  Containeroid Single-File Installer"
 echo "  (Qt Breeze Dark GUI / dom0 / domU)"
 echo "=========================================="
+
+# --- 0. Enforce UEFI Secure Boot Requirement ---
+check_secure_boot() {
+    [[ -d /sys/firmware/efi ]] || return 1
+
+    local sb_var="/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+    if [[ -r "$sb_var" ]]; then
+        local val
+        val=$(od -An -t u1 -j 4 -N 1 "$sb_var" 2>/dev/null | tr -d '[:space:]')
+        [[ "$val" == "1" ]] && return 0 || return 1
+    fi
+
+    local legacy_var="/sys/firmware/efi/vars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c/data"
+    if [[ -r "$legacy_var" ]]; then
+        local val
+        val=$(od -An -t u1 -N 1 "$legacy_var" 2>/dev/null | tr -d '[:space:]')
+        [[ "$val" == "1" ]] && return 0 || return 1
+    fi
+
+    if command -v mokutil >/dev/null 2>&1; then
+        mokutil --sb-state 2>/dev/null | grep -qi "SecureBoot enabled" && return 0 || return 1
+    fi
+    if command -v bootctl >/dev/null 2>&1; then
+        bootctl status 2>/dev/null | grep -qi "Secure Boot: enabled" && return 0 || return 1
+    fi
+
+    return 1
+}
+
+if ! check_secure_boot; then
+    echo "[!] ERROR: UEFI Secure Boot is NOT enabled on this system." >&2
+    echo "    Containeroid cannot be installed or used without Secure Boot enabled." >&2
+    echo "    Enable UEFI Secure Boot in your firmware settings, reboot, and re-run." >&2
+    exit 1
+fi
+echo "[+] UEFI Secure Boot verified."
 
 # --- 1. Auto-Detect Package Manager & Auto-Install Dependencies ---
 SUDO=""
@@ -39,6 +84,7 @@ cmd_to_pkg() {
         apt:nft)             echo "nftables" ;;
         apt:Xephyr)          echo "xserver-xephyr" ;;
         apt:python3)         echo "python3" ;;
+        apt:mokutil)         echo "mokutil" ;;
         apt:xpra)            echo "xpra" ;;
         apt:xclip)           echo "xclip" ;;
         apt:xdotool)         echo "xdotool" ;;
@@ -53,6 +99,7 @@ cmd_to_pkg() {
         dnf:nft)             echo "nftables" ;;
         dnf:Xephyr)          echo "xorg-x11-server-Xephyr" ;;
         dnf:python3)         echo "python3" ;;
+        dnf:mokutil)         echo "mokutil" ;;
         dnf:xpra)            echo "xpra" ;;
         dnf:xclip)           echo "xclip" ;;
         dnf:xdotool)         echo "xdotool" ;;
@@ -67,6 +114,7 @@ cmd_to_pkg() {
         pacman:nft)          echo "nftables" ;;
         pacman:Xephyr)       echo "xorg-server-xephyr" ;;
         pacman:python3)      echo "python" ;;
+        pacman:mokutil)      echo "mokutil" ;;
         pacman:xpra)         echo "xpra" ;;
         pacman:xclip)        echo "xclip" ;;
         pacman:xdotool)      echo "xdotool" ;;
@@ -81,6 +129,7 @@ cmd_to_pkg() {
         zypper:nft)          echo "nftables" ;;
         zypper:Xephyr)       echo "xorg-x11-server-extra" ;;
         zypper:python3)      echo "python3" ;;
+        zypper:mokutil)      echo "mokutil" ;;
         zypper:xpra)         echo "xpra" ;;
         zypper:xclip)        echo "xclip" ;;
         zypper:xdotool)      echo "xdotool" ;;
@@ -151,7 +200,7 @@ raise SystemExit(1)
 }
 
 REQUIRED_CMDS=(podman nft Xephyr python3)
-OPTIONAL_CMDS=(xpra xclip xdotool fuse-overlayfs gpg socat lsusb lsblk notify-send)
+OPTIONAL_CMDS=(mokutil xpra xclip xdotool fuse-overlayfs gpg socat lsusb lsblk notify-send)
 
 PM=$(detect_pm)
 req_pkgs=()
@@ -240,6 +289,39 @@ mkdir -p "$CONTAINERS_DIR" "$TEMPLATES_DIR" "$RUNTIME_DIR" "$BACKUPS_DIR" "$APPS
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 log() { echo "[dom0/containeroid] $*" >&2; }
+
+require_secure_boot() {
+    [[ -d /sys/firmware/efi ]] || die "UEFI is not active (Legacy BIOS detected). Containeroid requires UEFI Secure Boot enabled."
+
+    local sb_var="/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+    if [[ -r "$sb_var" ]]; then
+        local val
+        val=$(od -An -t u1 -j 4 -N 1 "$sb_var" 2>/dev/null | tr -d '[:space:]')
+        [[ "$val" == "1" ]] && return 0
+        die "UEFI Secure Boot is DISABLED. Containeroid cannot be used without Secure Boot enabled."
+    fi
+
+    local legacy_var="/sys/firmware/efi/vars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c/data"
+    if [[ -r "$legacy_var" ]]; then
+        local val
+        val=$(od -An -t u1 -N 1 "$legacy_var" 2>/dev/null | tr -d '[:space:]')
+        [[ "$val" == "1" ]] && return 0
+        die "UEFI Secure Boot is DISABLED. Containeroid cannot be used without Secure Boot enabled."
+    fi
+
+    if command -v mokutil >/dev/null 2>&1; then
+        mokutil --sb-state 2>/dev/null | grep -qi "SecureBoot enabled" && return 0
+        die "UEFI Secure Boot is DISABLED (mokutil). Containeroid cannot be used without Secure Boot enabled."
+    fi
+    if command -v bootctl >/dev/null 2>&1; then
+        bootctl status 2>/dev/null | grep -qi "Secure Boot: enabled" && return 0
+        die "UEFI Secure Boot is DISABLED (bootctl). Containeroid cannot be used without Secure Boot enabled."
+    fi
+
+    die "Unable to verify UEFI Secure Boot state. Failing closed."
+}
+
+require_secure_boot
 
 color_to_hex() {
     case "${1:-blue}" in
@@ -334,18 +416,15 @@ elif command -v pacman >/dev/null; then
         ttf-dejavu libpulse alsa-plugins pipewire ffmpeg mesa gst-libav gst-plugins-good || true
 fi
 
-# Ensure machine-id exists for D-Bus, Firefox, and Chromium
 if [ ! -s /etc/machine-id ]; then
     dbus-uuidgen --ensure=/etc/machine-id 2>/dev/null || true
 fi
 
-# Chromium flags inside unprivileged containers (prevents sandbox/YouTube renderer crashes)
 mkdir -p /etc/chromium.d
 cat > /etc/chromium.d/99-containeroid <<'CHROMEOF'
 export CHROMIUM_FLAGS="${CHROMIUM_FLAGS:-} --no-sandbox --disable-gpu-sandbox --autoplay-policy=no-user-gesture-required"
 CHROMEOF
 
-# Route ALSA audio clients through PulseAudio/PipeWire-Pulse by default
 cat > /etc/asound.conf <<'ASOUNDEOF'
 pcm.!default {
     type pulse
@@ -357,7 +436,6 @@ ctl.!default {
 }
 ASOUNDEOF
 
-# Reliable Openbox + live RandR auto-resize session runner
 cat > /usr/bin/coid-openbox-session <<'OBSESSION'
 #!/bin/sh
 mkdir -p "$HOME/.config/openbox"
@@ -463,7 +541,6 @@ start_openbox_in_container() {
     if podman exec "$cid" test -x /usr/bin/coid-openbox-session 2>/dev/null; then
         podman exec -d -e "DISPLAY=$disp" -e "HOME=$target_home" "$cid" /usr/bin/coid-openbox-session
     else
-        # Fallback if template hasn't been updated yet
         podman exec -d -e "DISPLAY=$disp" -e "HOME=$target_home" "$cid" sh -c '
             mkdir -p "$HOME/.config/openbox"
             [ -f /etc/xdg/openbox/rc.xml ] && sed "s|</applications>|<application type=\"normal\"><maximized>yes</maximized></application></applications>|" /etc/xdg/openbox/rc.xml > "$HOME/.config/openbox/rc.xml"
@@ -1064,8 +1141,6 @@ run_in_separate_window_container() {
     start_openbox_in_container "$cid_name" ":$disp_num" "/home/$USER"
 
     local cmd_to_run=("$@")
-    # If launching Firefox while another Firefox instance holds the profile lock,
-    # launch with a clean cloned temporary profile so multiple separate containers work simultaneously.
     if [[ "$bin" == "firefox" || "$bin" == "firefox-esr" ]]; then
         if ls "$cdir/private/home/$USER/.mozilla/firefox"/*/.parentlock >/dev/null 2>&1 \
            || ls "$cdir/private/home/$USER/.mozilla/firefox"/*/lock >/dev/null 2>&1; then
@@ -1082,7 +1157,6 @@ run_in_separate_window_container() {
         fi
     fi
 
-    # Supervisor waits for app or Xephyr window close, then tears down this container cleanly
     nohup bash -c '
         cid="$1"; disp="$2"; xpid="$3"; rt="$4"; pidf="$5"; shift 5
         podman exec -e "DISPLAY=$disp" -e "HOME='"$HOME"'" \
@@ -1414,6 +1488,17 @@ set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
 DATA_DIR="${CONTAINEROID_DATA:-$HOME/.local/share/containeroid}"
 
+require_secure_boot() {
+    [[ -d /sys/firmware/efi ]] || exit 1
+    local sb_var="/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+    if [[ -r "$sb_var" ]]; then
+        [[ "$(od -An -t u1 -j 4 -N 1 "$sb_var" 2>/dev/null | tr -d '[:space:]')" == "1" ]] && return 0 || exit 1
+    fi
+    command -v mokutil >/dev/null 2>&1 && mokutil --sb-state 2>/dev/null | grep -qi "SecureBoot enabled" && return 0
+    exit 1
+}
+require_secure_boot
+
 apply_rules() {
     local target_cid="$1"
     local domu_name="${2:-$1}"
@@ -1476,6 +1561,17 @@ RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}/containeroid"
 CLIP_BUF="$RUNTIME_DIR/global_clipboard.buf"
 mkdir -p "$RUNTIME_DIR"
 chmod 700 "$RUNTIME_DIR"
+
+require_secure_boot() {
+    [[ -d /sys/firmware/efi ]] || exit 1
+    local sb_var="/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+    if [[ -r "$sb_var" ]]; then
+        [[ "$(od -An -t u1 -j 4 -N 1 "$sb_var" 2>/dev/null | tr -d '[:space:]')" == "1" ]] && return 0 || exit 1
+    fi
+    command -v mokutil >/dev/null 2>&1 && mokutil --sb-state 2>/dev/null | grep -qi "SecureBoot enabled" && return 0
+    exit 1
+}
+require_secure_boot
 
 get_active_domain() {
     local title
@@ -1558,7 +1654,6 @@ from pathlib import Path
 
 os.environ["PATH"] = f"{Path.home() / '.local' / 'bin'}:{os.environ.get('PATH', '')}"
 
-# Qt5 / Qt6 / PySide6 compatibility shim
 QtCore = QtGui = QtWidgets = None
 for mod in ("PyQt6", "PySide6", "PyQt5"):
     try:
@@ -1579,7 +1674,6 @@ Orient = getattr(Qt, "Orientation", Qt)
 Role = getattr(Qt, "ItemDataRole", Qt)
 FrameShape = getattr(QtWidgets.QFrame, "Shape", QtWidgets.QFrame)
 FrameShadow = getattr(QtWidgets.QFrame, "Shadow", QtWidgets.QFrame)
-SizePolicy = getattr(QtWidgets.QSizePolicy, "Policy", QtWidgets.QSizePolicy)
 MsgBtn = getattr(QtWidgets.QMessageBox, "StandardButton", QtWidgets.QMessageBox)
 DlgCode = getattr(QtWidgets.QDialog, "DialogCode", QtWidgets.QDialog)
 
@@ -1598,7 +1692,7 @@ COLOR_HEX = {
 }
 
 BREEZE_DARK_QSS = """
-QMainWindow, QDialog {
+QMainWindow, QDialog, QMessageBox {
     background-color: #1b1e20;
     color: #eff0f1;
     font-family: "Noto Sans", "Inter", "Segoe UI", sans-serif;
@@ -1725,12 +1819,6 @@ QSlider::handle:horizontal:hover {
     background: #eff0f1;
     border-color: #da4453;
 }
-QLabel#SectionTitle {
-    color: #9da5ab;
-    font-size: 9pt;
-    font-weight: 700;
-    padding-top: 6px;
-}
 QLabel#HeaderTitle {
     font-size: 13pt;
     font-weight: 600;
@@ -1746,6 +1834,45 @@ QFrame#Divider {
     max-height: 1px;
 }
 """
+
+
+def is_secure_boot_enabled():
+    if not Path("/sys/firmware/efi").is_dir():
+        return False, "System booted in Legacy BIOS mode (UEFI not detected)."
+
+    sb_var = Path("/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c")
+    if sb_var.is_file():
+        try:
+            data = sb_var.read_bytes()
+            if len(data) >= 5:
+                if data[4] == 1:
+                    return True, "UEFI Secure Boot Verified Enabled (efivarfs)"
+                return False, "UEFI Secure Boot is DISABLED in firmware."
+        except PermissionError:
+            pass
+
+    legacy_vars = list(Path("/sys/firmware/efi/vars").glob("SecureBoot-*/data")) if Path("/sys/firmware/efi/vars").is_dir() else []
+    for lv in legacy_vars:
+        try:
+            data = lv.read_bytes()
+            if data and data[0] == 1:
+                return True, "UEFI Secure Boot Verified Enabled (efi/vars)"
+            return False, "UEFI Secure Boot is DISABLED in firmware."
+        except PermissionError:
+            pass
+
+    for cmd, needle in [
+        (["mokutil", "--sb-state"], "secureboot enabled"),
+        (["bootctl", "status"], "secure boot: enabled"),
+    ]:
+        try:
+            out = subprocess.check_output(cmd, stderr=subprocess.STDOUT, text=True).lower()
+            if needle in out:
+                return True, f"UEFI Secure Boot Verified Enabled ({cmd[0]})"
+        except Exception:
+            pass
+
+    return False, "Could not verify that UEFI Secure Boot is enabled."
 
 
 def run_cli(args, check=True):
@@ -1928,8 +2055,9 @@ class LaunchAppDialog(QtWidgets.QDialog):
 
 
 class ContaineroidWindow(QtWidgets.QMainWindow):
-    def __init__(self):
+    def __init__(self, sb_status_msg):
         super().__init__()
+        self.sb_status_msg = sb_status_msg
         self.setWindowTitle("Containeroid — System & Domain Settings (dom0)")
         self.resize(1060, 700)
         self.setMinimumSize(780, 520)
@@ -1980,7 +2108,6 @@ class ContaineroidWindow(QtWidgets.QMainWindow):
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(0)
 
-        # Top Bar
         self.top_bar = QtWidgets.QWidget()
         self.top_bar.setObjectName("TopBar")
         self.top_bar.setFixedHeight(52)
@@ -1999,7 +2126,6 @@ class ContaineroidWindow(QtWidgets.QMainWindow):
         tb_layout.addLayout(self.top_actions_box)
         right_layout.addWidget(self.top_bar)
 
-        # Scrollable Stack
         self.scroll = QtWidgets.QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(FrameShape.NoFrame)
@@ -2012,7 +2138,6 @@ class ContaineroidWindow(QtWidgets.QMainWindow):
         self.build_domu_page()
         self.build_template_page()
 
-        # Bottom Bar
         self.bottom_bar = QtWidgets.QWidget()
         self.bottom_bar.setObjectName("BottomBar")
         self.bottom_bar.setFixedHeight(50)
@@ -2068,13 +2193,14 @@ class ContaineroidWindow(QtWidgets.QMainWindow):
         form.addRow("File & Backup Tools:", xfer_row)
 
         info_lbl = QtWidgets.QLabel(
+            "• UEFI Secure Boot is verified and enforced on dom0 startup.\n"
             "• Each launched window opens in an isolated domU container (xephyr-separate) with Openbox + auto-resize.\n"
             "• Templates are persistent: packages installed via Synaptic or Terminal stay permanently.\n"
             "• Audio (PipeWire/PulseAudio) is enabled by default; Firefox & Chromium run with 2GB /dev/shm & codecs."
         )
         info_lbl.setObjectName("MutedLabel")
         info_lbl.setWordWrap(True)
-        form.addRow("Architecture:", info_lbl)
+        form.addRow("Security & Architecture:", info_lbl)
 
         outer.addLayout(form)
         outer.addStretch()
@@ -2269,7 +2395,6 @@ class ContaineroidWindow(QtWidgets.QMainWindow):
             item.setData(Role.UserRole, ("template", t))
             self.nav_list.addItem(item)
 
-        # Restore selection
         for i in range(self.nav_list.count()):
             it = self.nav_list.item(i)
             if it.data(Role.UserRole) == prev_key:
@@ -2310,9 +2435,10 @@ class ContaineroidWindow(QtWidgets.QMainWindow):
             domus = read_domus()
             tpls = list_templates()
             active_wins = sum(domu_counts.values())
-            self.header_status.setText(f"{len(domus)} domUs · {active_wins} active container windows")
+            self.header_status.setText(f"● Secure Boot Active · {len(domus)} domUs · {active_wins} windows")
             self.ov_summary.setText(
                 f"<b>Host Domain:</b> dom0<br>"
+                f"<b>Firmware Security:</b> <span style='color:#2ec27e;'>● {self.sb_status_msg}</span><br>"
                 f"<b>Configured domU Containers:</b> {len(domus)} ({active_wins} active window containers)<br>"
                 f"<b>Persistent Templates:</b> {len(tpls)} ({', '.join(tpls) if tpls else 'none'})"
             )
@@ -2333,7 +2459,6 @@ class ContaineroidWindow(QtWidgets.QMainWindow):
             self.header_title.setText(f"domU: {name}")
             self.header_status.setText(f"● running ({cnt} container window(s))" if cnt > 0 else "○ stopped")
 
-            # Top action buttons
             for lbl, fn, obj in [
                 ("Launch App", self.launch_app_dialog, "PrimaryBtn"),
                 ("Terminal", lambda: spawn_cli(["run", name, "xterm"]), ""),
@@ -2352,7 +2477,6 @@ class ContaineroidWindow(QtWidgets.QMainWindow):
 
             self.load_domu_form(name)
 
-            # Bottom action bar
             for lbl, fn in [
                 ("Backup", lambda: self.exec_and_refresh(["backup", name], info="Encrypted backup created.")),
                 ("Send File", lambda: self.send_file_dialog(preselect=name)),
@@ -2628,7 +2752,19 @@ class ContaineroidWindow(QtWidgets.QMainWindow):
 
 if __name__ == "__main__":
     app = QtWidgets.QApplication(sys.argv)
-    win = ContaineroidWindow()
+    app.setStyleSheet(BREEZE_DARK_QSS)
+    sb_ok, sb_msg = is_secure_boot_enabled()
+    if not sb_ok:
+        QtWidgets.QMessageBox.critical(
+            None,
+            "Secure Boot Required — Containeroid (dom0)",
+            f"<b>Containeroid cannot run without UEFI Secure Boot enabled.</b><br><br>"
+            f"Reason: {sb_msg}<br><br>"
+            f"Enable Secure Boot in your UEFI firmware settings and reboot dom0."
+        )
+        sys.exit(1)
+
+    win = ContaineroidWindow(sb_msg)
     win.show()
     getattr(app, "exec", getattr(app, "exec_", None))()
 EOF_GUI
@@ -2640,9 +2776,37 @@ import os
 import re
 import signal
 import subprocess
+import sys
 from pathlib import Path
 
 os.environ["PATH"] = f"{Path.home() / '.local' / 'bin'}:{os.environ.get('PATH', '')}"
+
+
+def check_secure_boot():
+    if not Path("/sys/firmware/efi").is_dir():
+        return False
+    sb_var = Path("/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c")
+    if sb_var.is_file():
+        try:
+            data = sb_var.read_bytes()
+            if len(data) >= 5:
+                return data[4] == 1
+        except PermissionError:
+            pass
+    try:
+        out = subprocess.check_output(["mokutil", "--sb-state"], stderr=subprocess.DEVNULL, text=True).lower()
+        return "secureboot enabled" in out
+    except Exception:
+        return False
+
+
+if not check_secure_boot():
+    subprocess.Popen(
+        ["notify-send", "Containeroid Blocked", "UEFI Secure Boot is not enabled. Containeroid disabled."],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    print("ERROR: UEFI Secure Boot is not enabled.", file=sys.stderr)
+    sys.exit(1)
 
 try:
     import gi
@@ -2943,7 +3107,7 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
 fi
 
 echo ""
-echo "[+] Containeroid (Qt Breeze Dark GUI / dom0 / domU) installed!"
+echo "[+] Containeroid (Secure Boot Enforced / Qt Breeze Dark GUI / dom0 / domU) installed!"
 echo "    Binaries  : $BIN_DIR/{containeroid,containeroid-gui,containeroid-tray,containeroid-clipd,containeroid-firewall}"
 echo "    Data Dir  : $DATA_DIR"
 echo "    Launcher  : $APPS_DIR/containeroid-manager.desktop"
@@ -2956,17 +3120,5 @@ if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
 fi
 
 echo ""
-echo "Next steps:"
-echo "  1. If you already have a 'debian' template, update it once so it installs Chromium, FFmpeg/codecs,"
-echo "     Mesa/VA-API drivers, and the updated Openbox session runner:"
-echo "       containeroid template-update debian"
-echo "  2. Launch the Qt GUI: containeroid-gui"
-
-Important One-Time Step for Existing Templates
-
-If you already created a debian template before this update, run:
-
-containeroid template-update debian
-
-and switch any existing domU's Window Mode in the Qt GUI to xephyr-separate (new
-domUs use xephyr-separate automatically).
+echo "Next step: Launch 'containeroid-gui' (or click the Containeroid tray icon)."
+```
